@@ -116,6 +116,8 @@ export interface Doc {
   searchable: boolean;
   replacing: boolean;
   edited_chunks: number;
+  /** 替换文件期间新文件的信息 */
+  pending_file: { name: string; file_type: string; file_size: number } | null;
   chunk_config: ChunkConfig;
   chunk_count: number;
   tags: Record<string, string>;

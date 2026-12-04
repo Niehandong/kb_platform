@@ -96,6 +96,10 @@ class Document(Base, TimestampMixin):
     chunk_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, comment="本文档使用的切分设置；effective_mode 记录实际采用的切分方式"
     )
+    active_chunk_config: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        comment="准备新版本（替换或重新切分）期间，保存已入库版本的切分设置；放弃新版本时据此恢复，新版本入库后清空",
+    )
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, comment="最近一次切分得到的切片数")
     tags: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, comment="上传时填写的自定义标签（键值对），会复制到每个切片的元数据"

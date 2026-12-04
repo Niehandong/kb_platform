@@ -117,20 +117,27 @@ def _update_path(path: list[tuple[int, str]], block: Block) -> None:
     path.append((block.level, block.text))
 
 
-def _by_length(blocks: list[Block], config: ChunkConfig, path: list[tuple[int, str]]) -> list[Draft]:
-    """按段落聚合到目标字数。path 是进入这段内容之前已经生效的标题路径。"""
+def _by_length(
+    blocks: list[Block], config: ChunkConfig, path: list[tuple[int, str]], split_level: int | None = None
+) -> list[Draft]:
+    """按段落聚合到目标字数。path 是进入这段内容之前已经生效的标题路径。
+
+    split_level：按标题切分时的切分层级。片头连续出现不超过这一级的标题时（上级章节没有正文，
+    与下级章节合成一片），标题路径取到最后一个这样的标题。
+    """
     size, overlap = config.chunk_size, config.overlap
     path = list(path)
     drafts: list[Draft] = []
     parts: list[str] = []
     meta: dict[str, Any] = {}
     last_kind = ""
+    headings_only = False  # 当前片到目前为止是否只有标题，没有正文
 
     def length() -> int:
         return sum(len(p) for p in parts) + max(len(parts) - 1, 0)
 
     def flush(carry: bool) -> None:
-        nonlocal parts, meta
+        nonlocal parts, meta, headings_only
         if not parts:
             return
         content = "\n".join(parts).strip()
@@ -139,6 +146,7 @@ def _by_length(blocks: list[Block], config: ChunkConfig, path: list[tuple[int, s
         tail = _tail(content, overlap, allow_mid_sentence=last_kind != ROW) if carry else ""
         parts = [tail] if tail.strip() else []
         meta = {}
+        headings_only = False
 
     def start_meta(block: Block) -> None:
         if not meta:
@@ -151,12 +159,19 @@ def _by_length(blocks: list[Block], config: ChunkConfig, path: list[tuple[int, s
             if length() > size // 2:
                 flush(carry=False)
             _update_path(path, block)
+            # 片头连续几个标题（如「第一章」紧接「1.1」）时，标题路径取到切分层级内的最后一个标题
+            if headings_only and split_level is not None and block.level <= split_level:
+                meta["heading_path"] = _path_text(path)
         pieces = split_long(block.text, size, overlap) if len(block.text) > size else [block.text]
         for piece in pieces:
             if parts and length() + 1 + len(piece) > size:
                 flush(carry=True)
                 if parts and len(parts[0]) + 1 + len(piece) > size:
                     parts = []  # 重叠部分加上新内容就超长时，放弃重叠
+            if not parts:
+                headings_only = block.kind == HEADING
+            elif block.kind != HEADING:
+                headings_only = False
             start_meta(block)
             parts.append(piece)
             last_kind = block.kind
@@ -188,7 +203,7 @@ def _by_heading(blocks: list[Block], config: ChunkConfig) -> list[Draft]:
 
     drafts: list[Draft] = []
     for section_path, section_blocks in sections:
-        drafts.extend(_by_length(section_blocks, config, section_path))
+        drafts.extend(_by_length(section_blocks, config, section_path, split_level=config.heading_level))
     return drafts
 
 

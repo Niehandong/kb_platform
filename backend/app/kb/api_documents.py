@@ -87,6 +87,9 @@ def doc_out(db: Session, doc: Document, edited: int | None = None) -> DocumentOu
             "searchable": doc.generation > 0 and doc.enabled,
             "replacing": doc.generation > 0 and doc.status != DOC_READY,
             "edited_chunks": edited,
+            "pending_file": (
+                {k: doc.pending_info[k] for k in ("name", "file_type", "file_size")} if doc.pending_info else None
+            ),
         }
     )
 
@@ -338,6 +341,12 @@ def chunk_out(chunk: Chunk) -> ChunkOut:
 # ---------- 处理流程 ----------
 
 
+def _keep_active_chunk_config(doc: Document) -> None:
+    """已入库的文档开始准备新版本时，记下现有版本的切分设置，放弃新版本时用来恢复。"""
+    if doc.generation > 0 and doc.status == DOC_READY:
+        doc.active_chunk_config = doc.chunk_config
+
+
 @router.post(
     "/documents/{doc_id}/rechunk",
     response_model=DocumentOut,
@@ -350,6 +359,7 @@ def rechunk(doc_id: str, body: RechunkIn, account: CurrentAccount, db: Db) -> Do
     require_status(doc, (DOC_PENDING_CONFIRM, DOC_FAILED, DOC_READY), "重新切分")
     if doc.generation > 0:
         _require_edits_discarded(db, doc, body.discard_edits)
+    _keep_active_chunk_config(doc)
     doc.chunk_config = body.chunk_config.model_dump()
     # 重新切分就是为了看新的切分效果，所以一律先预览再确认，不沿用上传时的「跳过确认」
     doc.auto_confirm = False
@@ -434,6 +444,7 @@ async def replace_document(
     _save_file(key, data)
     doc.pending_storage_key = key
     doc.pending_info = {"name": name, "file_type": extension, "file_size": len(data), "sha256": sha256}
+    _keep_active_chunk_config(doc)
     doc.chunk_config = config.model_dump()
     doc.auto_confirm = auto_confirm
     doc.status = DOC_PARSING
@@ -467,6 +478,9 @@ def cancel_replace(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     db.execute(delete(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation + 1))
     doc.pending_storage_key = None
     doc.pending_info = None
+    if doc.active_chunk_config:
+        doc.chunk_config = doc.active_chunk_config
+    doc.active_chunk_config = None
     doc.status = DOC_READY
     doc.failed_stage = None
     doc.error_message = None

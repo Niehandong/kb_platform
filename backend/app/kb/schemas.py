@@ -70,6 +70,9 @@ class DocumentOut(BaseModel):
     searchable: bool = Field(description="当前是否有已入库的版本可被检索")
     replacing: bool = Field(description="已有入库的版本，同时正在准备新版本（替换文件或重新切分）")
     edited_chunks: int = Field(description="已入库版本中手工修改或手工新增的切片数；替换或重新切分会丢失它们")
+    pending_file: dict[str, Any] | None = Field(
+        default=None, description="替换文件期间新文件的文件名、类型、大小；不在替换中时为空"
+    )
     chunk_config: dict[str, Any]
     chunk_count: int
     tags: dict[str, Any]

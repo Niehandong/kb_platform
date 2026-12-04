@@ -43,18 +43,21 @@ export default function DocDetail() {
   const [rechunkForm] = Form.useForm();
   const timer = useRef<number>();
 
+  // 知识库信息只在第一次或换了知识库时读取，处理中的定时刷新只读文档
+  const kbIdRef = useRef<string>();
   const loadDoc = useCallback(async () => {
     try {
       const { data } = await http.get<Doc>(`/documents/${docId}`);
       setDoc(data);
-      setKb((prev) => prev ?? null);
-      if (!kb || kb.id !== data.kb_id) setKb((await http.get<Kb>(`/knowledge-bases/${data.kb_id}`)).data);
+      if (kbIdRef.current !== data.kb_id) {
+        setKb((await http.get<Kb>(`/knowledge-bases/${data.kb_id}`)).data);
+        kbIdRef.current = data.kb_id;
+      }
       return data;
     } catch (e) {
       setError(errorText(e));
       return null;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId]);
 
   const loadChunks = useCallback(async () => {
@@ -208,6 +211,11 @@ export default function DocDetail() {
             <span style={{ marginLeft: 12 }}>
               {fileSize(doc.file_size)}，{MODE_TEXT[mode]}，共 <span className="num">{doc.chunk_count}</span> 片
             </span>
+            {doc.pending_file && (
+              <span style={{ marginLeft: 12 }}>
+                正在替换为新文件「{doc.pending_file.name}」（{fileSize(doc.pending_file.file_size)}）
+              </span>
+            )}
             {Object.entries(doc.tags).map(([k, v]) => (
               <Tag key={k} style={{ marginLeft: 8 }}>
                 {k}：{v}

@@ -166,6 +166,7 @@ def _embed_document(doc_id: str) -> None:
                 setattr(doc, field, doc.pending_info[field])
             doc.pending_info = None
         doc.generation = target
+        doc.active_chunk_config = None
         doc.chunk_count = len(chunks)
         doc.status = DOC_READY
         doc.failed_stage = None
