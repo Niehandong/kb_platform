@@ -3,31 +3,35 @@
 平台只提供取数的原料，不做重排序、问题改写和答案生成，这些由调用的应用决定。
 """
 
+import hashlib
 import json
 import logging
+import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, NamedTuple
 
-from pymilvus import AnnSearchRequest, RRFRanker
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.models import RetrievalLog
 from app.auth.models import Account
 from app.auth.permissions import effective_levels
-from app.common.clients import get_milvus
+from app.common.clients import get_milvus, get_redis
 from app.common.db import SessionLocal
 from app.common.errors import AppError
-from app.ingest.embedding import EmbeddingError, embed_query
-from app.modelhub.service import model_problem, spec_for
+from app.ingest.embedding import EmbeddingError, ModelSpec, embed_query
 from app.ingest.vector_store import OUTPUT_FIELDS, tokenize_for_search
 from app.kb.models import KB_DELETING, KB_REBUILDING, KnowledgeBase
+from app.modelhub.service import model_problem, spec_for
 from app.retrieval.schemas import MAX_KBS, SearchFilter, SearchHit, SearchIn, SearchOut, SkippedKb
 
 logger = logging.getLogger(__name__)
 
 RRF_K = 60
+# 查询向量缓存：同一个模型、同一句查询在这段时间内不再调用向量接口。
+# 网关对向量接口有频率限制，应用常会重复问相同的问题（或先后用不同方式检索同一句话）。
+QUERY_CACHE_SECONDS = 24 * 3600
 _pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="retrieval")
 
 
@@ -89,7 +93,9 @@ def _write_log(
         logger.exception("写检索记录失败")
 
 
-def _levels(db: Session, account: Account, scope: set[str] | None, kb_ids: list[str] | None = None) -> dict[str, str]:
+def _levels(
+    db: Session, account: Account, scope: set[str] | None, kb_ids: list[str] | None = None
+) -> dict[str, str]:
     """账号的有效权限，再与密钥限定的范围取交集。"""
     levels = effective_levels(db, account, kb_ids)
     return levels if scope is None else {k: v for k, v in levels.items() if k in scope}
@@ -198,7 +204,8 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
         model_ids = list(dict.fromkeys(kb.embedding_model_id for kb in kbs))
         try:
             specs = [spec_for(db, model_id) for model_id in model_ids]
-            for model_id, vector in zip(model_ids, _pool.map(lambda s: embed_query(body.query, s), specs), strict=True):
+            found = _pool.map(lambda s: query_vector(body.query, s), specs)
+            for model_id, vector in zip(model_ids, found, strict=True):
                 vectors[model_id] = vector  # type: ignore[index]
         except EmbeddingError as exc:
             logger.warning("查询文本向量化失败：%s", exc)
@@ -208,7 +215,10 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
     keyword = tokenize_for_search(body.query)
     try:
         per_kb = list(
-            _pool.map(lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr), kbs)  # type: ignore[arg-type]
+            _pool.map(
+                lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr),  # type: ignore[arg-type]
+                kbs,
+            )
         )
     except Exception as exc:
         logger.exception("在向量库中检索失败")
@@ -216,49 +226,64 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
 
     if body.mode == "vector" and body.score_threshold is not None:
         # 各库的余弦分数来自各自的模型，阈值在各库内、合并之前生效
-        per_kb = [[h for h in hits if h.score >= body.score_threshold] for hits in per_kb]
-    same_model = len({kb.embedding_model_id for kb in kbs}) == 1
-    hits, score_type = merge(per_kb, body.mode, body.top_k, same_model=same_model)
+        per_kb = [r._replace(dense=[h for h in r.dense if h.score >= body.score_threshold]) for r in per_kb]
+    hits, score_type = merge(per_kb, body.mode, body.top_k)
     return SearchOut(
         mode=body.mode, score_type=score_type, took_ms=0, results=hits, kb_ids=kb_ids, skipped=skipped  # type: ignore[arg-type]
     )
 
 
+def _cache_key(text: str, spec: ModelSpec) -> str:
+    digest = hashlib.sha256(f"{spec.base_url}\n{spec.name}\n{spec.dim}\n{text}".encode()).hexdigest()
+    return f"kb_platform:qvec:{spec.model_id}:{digest}"
+
+
+def query_vector(text: str, spec: ModelSpec) -> list[float]:
+    """查询文本的向量，优先取缓存。Redis 不可用时直接调用向量接口。"""
+    key = _cache_key(text, spec)
+    try:
+        cached = get_redis().get(key)
+    except Exception:  # noqa: BLE001 缓存不可用不影响检索
+        cached = None
+    if cached and len(cached) == 4 * spec.dim:
+        return list(struct.unpack(f"<{spec.dim}f", cached))
+    vector = embed_query(text, spec)
+    try:
+        get_redis().set(key, struct.pack(f"<{len(vector)}f", *vector), ex=QUERY_CACHE_SECONDS)
+    except Exception:  # noqa: BLE001
+        logger.warning("写入查询向量缓存失败", exc_info=True)
+    return vector
+
+
+class KbHits(NamedTuple):
+    """一个知识库的检索结果：向量一路（余弦分数）和关键字一路（BM25 分数），按本次方式只填需要的。"""
+
+    model_id: str | None
+    dense: list[SearchHit]
+    sparse: list[SearchHit]
+
+
 def _search_one(
     kb: KnowledgeBase, body: SearchIn, vector: list[float] | None, keyword: str, expr: str
-) -> list[SearchHit]:
+) -> KbHits:
     client = get_milvus()
-    name = kb.collection_name
-    if body.mode == "vector":
+    # 融合检索时每一路多取一些候选，合并后再截取 top_k
+    limit = body.top_k if body.mode != "hybrid" else max(body.top_k * 2, 20)
+
+    def run(data: Any, field: str) -> list[SearchHit]:
         raw = client.search(
-            name,
-            data=[vector],
-            anns_field="dense_vector",
-            limit=body.top_k,
+            kb.collection_name,
+            data=[data],
+            anns_field=field,
+            limit=limit,
             filter=expr,
             output_fields=OUTPUT_FIELDS,
         )
-    elif body.mode == "keyword":
-        raw = client.search(
-            name,
-            data=[keyword],
-            anns_field="sparse_vector",
-            limit=body.top_k,
-            filter=expr,
-            output_fields=OUTPUT_FIELDS,
-        )
-    else:
-        candidates = max(body.top_k * 2, 20)
-        requests = [
-            AnnSearchRequest(data=[vector], anns_field="dense_vector", param={}, limit=candidates, expr=expr),
-            AnnSearchRequest(
-                data=[keyword], anns_field="sparse_vector", param={}, limit=candidates, expr=expr
-            ),
-        ]
-        raw = client.hybrid_search(
-            name, requests, ranker=RRFRanker(RRF_K), limit=body.top_k, output_fields=OUTPUT_FIELDS
-        )
-    return [_to_hit(kb, hit) for hit in raw[0]]
+        return [_to_hit(kb, hit) for hit in raw[0]]
+
+    dense = run(vector, "dense_vector") if body.mode in ("vector", "hybrid") else []
+    sparse = run(keyword, "sparse_vector") if body.mode in ("keyword", "hybrid") else []
+    return KbHits(kb.embedding_model_id, dense, sparse)
 
 
 def _to_hit(kb: KnowledgeBase, hit: dict[str, Any]) -> SearchHit:
@@ -278,26 +303,57 @@ def _to_hit(kb: KnowledgeBase, hit: dict[str, Any]) -> SearchHit:
     )
 
 
-def merge(
-    per_kb: list[list[SearchHit]], mode: str, top_k: int, same_model: bool = True
-) -> tuple[list[SearchHit], str]:
-    """合并各知识库的结果，返回（结果，分数类型）。
+def _rrf(lists: list[list[SearchHit]], top_k: int) -> list[SearchHit]:
+    """倒数名次融合：每一路里排第 n 的得 1/(RRF_K+n) 分，同一切片在几路里的得分相加。"""
+    scores: dict[str, float] = {}
+    first: dict[str, SearchHit] = {}
+    for hits in lists:
+        for rank, hit in enumerate(hits, start=1):
+            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1 / (RRF_K + rank)
+            first.setdefault(hit.chunk_id, hit)
+    ranked = sorted(scores, key=lambda cid: scores[cid], reverse=True)  # 同分时保持先出现的在前
+    return [first[cid].model_copy(update={"score": scores[cid]}) for cid in ranked[:top_k]]
 
-    - 只检索一个库：保持 Milvus 给出的顺序和分数。
-    - 向量检索且各库用同一个向量模型：余弦相似度可以直接比较，按分数合并。
-    - 其余情况（关键字或融合检索；或向量检索但各库的向量模型不同）：分数不能直接比较，
-      改为按各库内的名次合并——每个库的第 1 名同等重要，然后是各库的第 2 名，依此类推。
-      同名次之间按知识库的先后顺序排列。
+
+def _by_score(hits: list[SearchHit]) -> list[SearchHit]:
+    return sorted(hits, key=lambda h: h.score, reverse=True)
+
+
+def _dense_by_model(per_kb: list[KbHits]) -> list[list[SearchHit]]:
+    """向量一路按模型分组：同一个模型的余弦分数可以直接比较，组内按分数合并。"""
+    groups: dict[str | None, list[SearchHit]] = {}
+    for r in per_kb:
+        groups.setdefault(r.model_id, []).extend(r.dense)
+    return [_by_score(hits) for hits in groups.values()]
+
+
+def _sparse_normalized(per_kb: list[KbHits]) -> list[SearchHit]:
+    """关键字一路跨库合并：各库的 BM25 分数除以本库最高分再比较。
+
+    BM25 依赖各库自己的词频统计，小库里的词显得更稀有、分数偏高，直接比较会偏向小库。
     """
-    if mode == "vector" and (same_model or len(per_kb) == 1):
-        hits = sorted((h for hits in per_kb for h in hits), key=lambda h: h.score, reverse=True)
-        return hits[:top_k], "cosine"
-    if len(per_kb) == 1:
-        return per_kb[0][:top_k], "bm25" if mode == "keyword" else "rrf"
+    hits: list[SearchHit] = []
+    for r in per_kb:
+        top = r.sparse[0].score if r.sparse and r.sparse[0].score > 0 else 1.0
+        hits.extend(h.model_copy(update={"score": h.score / top}) for h in r.sparse)
+    return _by_score(hits)
 
-    merged: list[SearchHit] = []
-    for rank in range(max((len(hits) for hits in per_kb), default=0)):
-        for hits in per_kb:
-            if rank < len(hits):
-                merged.append(hits[rank].model_copy(update={"score": 1 / (RRF_K + rank + 1)}))
-    return merged[:top_k], "rrf"
+
+def merge(per_kb: list[KbHits], mode: str, top_k: int) -> tuple[list[SearchHit], str]:
+    """合并各知识库的结果，返回（结果，分数类型）。合并结果与请求中知识库的先后顺序无关。
+
+    - 向量检索：各库用同一个模型时按余弦分数合并（cosine）；用了不同模型时分数不能直接比较，
+      每个模型的结果作为一路，按名次融合（rrf）。
+    - 关键字检索：按 BM25 分数合并（bm25）。
+    - 融合检索：全部库的向量结果（每个模型一路）和关键字结果（一路，分数按库归一）一起按名次融合（rrf）。
+      不是先在各库内融合再拼接，否则各库的第 1 名不论相关与否都会排在最前。
+    评测记录见 docs/design.md 第 14.5 节。
+    """
+    if mode == "keyword":
+        return _by_score([h for r in per_kb for h in r.sparse])[:top_k], "bm25"
+    dense = _dense_by_model(per_kb)
+    if mode == "vector":
+        if len(dense) <= 1:
+            return (dense[0] if dense else [])[:top_k], "cosine"
+        return _rrf(dense, top_k), "rrf"
+    return _rrf([*dense, _sparse_normalized(per_kb)], top_k), "rrf"
