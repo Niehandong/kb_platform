@@ -1,15 +1,12 @@
-"""每日维护任务：清理过期的检索记录。每天凌晨 3 点执行，由接口进程的后台巡检负责排程（见 app.ops.watch）。"""
+"""每日维护任务：执行各模块登记的维护（如清理过期的检索记录）。每天凌晨 3 点执行，
+由接口进程的后台巡检负责排程（见 app.ops.watch）。"""
 
 import logging
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete
-
-from app.audit.models import RetrievalLog
+from app import registry
 from app.common.clients import get_queue
-from app.common.db import SessionLocal
-from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 JOB_ID = "daily-maintenance"
@@ -17,21 +14,15 @@ RUN_HOUR = 3
 _TZ = ZoneInfo("Asia/Shanghai")
 
 
-def purge_retrieval_logs() -> int:
-    """删除超过保留天数的检索记录，返回删除的条数。"""
-    cutoff = datetime.now(UTC) - timedelta(days=get_settings().RETRIEVAL_LOG_KEEP_DAYS)
-    with SessionLocal() as db:
-        removed = db.execute(delete(RetrievalLog).where(RetrievalLog.created_at < cutoff)).rowcount
-        db.commit()
-    return removed
-
-
 def daily() -> None:
-    try:
-        removed = purge_retrieval_logs()
-        logger.info("每日维护完成：清理检索记录 %s 条", removed)
-    except Exception:
-        logger.exception("每日维护失败")
+    """依次执行各已启用模块登记的每日维护；某个模块失败不影响其他模块。"""
+    for module in registry.modules():
+        if module.daily is None:
+            continue
+        try:
+            logger.info("每日维护（%s）：%s", module.title, module.daily())
+        except Exception:
+            logger.exception("每日维护失败（%s）", module.title)
 
 
 def next_run(now: datetime | None = None) -> datetime:

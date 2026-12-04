@@ -9,14 +9,13 @@ from typing import Any
 from fastapi import APIRouter
 from rq import Worker
 from rq.registry import FailedJobRegistry, ScheduledJobRegistry, StartedJobRegistry
-from sqlalchemy import func, select
 
+from app import registry
 from app.audit.service import log_operation
-from app.auth.deps import AdminAccount, Db
+from app.auth.public import AdminAccount, Db
 from app.common import health
 from app.common.clients import get_queue, get_redis
 from app.config import get_settings
-from app.kb.models import DOC_EMBEDDING, DOC_FAILED, DOC_PARSING, KB_REBUILDING, Document, KnowledgeBase
 from app.ops.recovery import recover_interrupted
 
 logger = logging.getLogger(__name__)
@@ -70,23 +69,27 @@ def _workers() -> list[dict[str, Any]]:
     return out
 
 
-def _work(db: Db) -> dict[str, int]:
-    def docs(status: str) -> int:
-        return db.scalar(select(func.count()).select_from(Document).where(Document.status == status)) or 0
-
-    rebuilding = db.execute(
-        select(KnowledgeBase.rebuild_error.is_(None), func.count())
-        .where(KnowledgeBase.status == KB_REBUILDING)
-        .group_by(KnowledgeBase.rebuild_error.is_(None))
-    ).all()
-    counts = {bool(ok): n for ok, n in rebuilding}
-    return {
-        "documents_parsing": docs(DOC_PARSING),
-        "documents_embedding": docs(DOC_EMBEDDING),
-        "documents_failed": docs(DOC_FAILED),
-        "kbs_rebuilding": counts.get(True, 0),
-        "kbs_rebuild_failed": counts.get(False, 0),
-    }
+def _work(db: Db, warnings: list[str]) -> list[dict[str, Any]]:
+    """各模块登记的运行计数（如处理中的文档数）和告警。"""
+    out: list[dict[str, Any]] = []
+    for module in registry.modules():
+        if module.status is None:
+            continue
+        try:
+            items, module_warnings = module.status(db)
+        except Exception as exc:
+            logger.exception("读取运行状态失败（%s）", module.title)
+            warnings.append(f"读取{module.title}的运行状态失败：{exc}")
+            continue
+        warnings.extend(module_warnings)
+        out.append(
+            {
+                "module": module.name,
+                "title": module.title,
+                "items": [{"label": i.label, "value": i.value} for i in items],
+            }
+        )
+    return out
 
 
 @router.get("/system/status", summary="系统状态与告警")
@@ -116,10 +119,8 @@ def system_status(_: AdminAccount, db: Db) -> dict[str, Any]:
     else:
         result["queue"], result["workers"] = None, []
 
-    if components["postgres"]["ok"]:
-        result["work"] = work = _work(db)
-        if work["kbs_rebuild_failed"]:
-            warnings.append(f"{work['kbs_rebuild_failed']} 个知识库重建索引失败，期间不能检索")
+    result["work"] = _work(db, warnings) if components["postgres"]["ok"] else []
+    result["job_names"] = {name: label for m in registry.modules() for name, label in m.job_names.items()}
     result["warnings"] = warnings
     return result
 

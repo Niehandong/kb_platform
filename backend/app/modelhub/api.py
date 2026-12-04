@@ -1,15 +1,14 @@
 """模型连接管理（平台管理员）与可选向量模型列表（所有登录账号）。"""
 
 from fastapi import APIRouter
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.deps import AdminAccount, CurrentAccount, Db
+from app.auth.public import AdminAccount, CurrentAccount, Db
 from app.common.errors import AppError
-from app.ingest.embedding import EmbeddingError
-from app.kb.models import KnowledgeBase
 from app.modelhub import crypto, service
+from app.modelhub.embedding import EmbeddingError
 from app.modelhub.models import EmbeddingModel, ModelProvider
 from app.modelhub.schemas import (
     DetectOut,
@@ -30,15 +29,9 @@ def _provider_out(db: Session, provider: ModelProvider) -> ProviderOut:
             select(EmbeddingModel).where(EmbeddingModel.provider_id == provider.id).order_by(EmbeddingModel.name)
         )
     )
-    counts = dict(
-        db.execute(
-            select(KnowledgeBase.embedding_model_id, func.count())
-            .where(KnowledgeBase.embedding_model_id.in_([m.id for m in models]))
-            .group_by(KnowledgeBase.embedding_model_id)
-        ).all()
-    )
+    counts = service.model_usage(db, [m.id for m in models])
     out = ProviderOut.model_validate(provider)
-    out.models = [ModelOut.model_validate(m).model_copy(update={"kb_count": counts.get(m.id, 0)}) for m in models]
+    out.models = [ModelOut.model_validate(m).model_copy(update={"usage_count": counts.get(m.id, 0)}) for m in models]
     return out
 
 
@@ -127,8 +120,8 @@ def detect_provider(provider_id: str, admin: AdminAccount, db: Db) -> DetectOut:
 @router.delete("/model-providers/{provider_id}", summary="删除模型连接；有知识库在用其下的模型时不能删除")
 def delete_provider(provider_id: str, admin: AdminAccount, db: Db) -> dict:
     provider = _get_provider(db, provider_id)
-    model_ids = select(EmbeddingModel.id).where(EmbeddingModel.provider_id == provider.id)
-    in_use = db.scalar(select(func.count()).select_from(KnowledgeBase).where(KnowledgeBase.embedding_model_id.in_(model_ids)))
+    model_ids = list(db.scalars(select(EmbeddingModel.id).where(EmbeddingModel.provider_id == provider.id)))
+    in_use = sum(service.model_usage(db, model_ids).values())
     if in_use:
         raise AppError(409, "PROVIDER_IN_USE", f"有 {in_use} 个知识库在用这个连接下的模型，请先给它们更换模型，或改为停用连接")
     for model in db.scalars(select(EmbeddingModel).where(EmbeddingModel.provider_id == provider.id)):
@@ -161,8 +154,8 @@ def update_model(model_id: str, body: ModelUpdateIn, admin: AdminAccount, db: Db
     if changes:
         log_operation(db, admin.id, "model.update", "embedding_model", model.id, detail={"name": model.name, **changes})
         db.commit()
-    count = db.scalar(select(func.count()).select_from(KnowledgeBase).where(KnowledgeBase.embedding_model_id == model.id))
-    return ModelOut.model_validate(model).model_copy(update={"kb_count": count or 0})
+    count = service.model_usage(db, [model.id]).get(model.id, 0)
+    return ModelOut.model_validate(model).model_copy(update={"usage_count": count})
 
 
 @router.get(

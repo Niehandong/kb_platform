@@ -11,17 +11,19 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.models import Account, ApiKey, ApiKeyKb
-from app.auth.permissions import effective_levels
-from app.auth.schemas import KbBrief, KeyCreateIn, KeyCreateOut, KeyOut, KeyUpdateIn
+from app.auth import access
+from app.auth.models import Account, ApiKey, ApiKeyScope
+from app.auth.schemas import KeyCreateIn, KeyCreateOut, KeyOut, KeyUpdateIn, ResourceBrief
 from app.auth.security import generate_api_key
 from app.common.clients import get_redis
 from app.common.errors import AppError
-from app.kb.models import KnowledgeBase
 
 logger = logging.getLogger(__name__)
 
 MAX_ACTIVE_KEYS = 20
+MAX_SCOPE_ITEMS = 200
+
+Scopes = dict[str, list[str]]
 
 
 def list_keys(db: Session, account_id: str) -> list[KeyOut]:
@@ -31,20 +33,40 @@ def list_keys(db: Session, account_id: str) -> list[KeyOut]:
     return keys_out(db, keys)
 
 
-def keys_out(db: Session, keys: list[ApiKey]) -> list[KeyOut]:
-    restricted = [k.id for k in keys if k.kb_restricted]
-    scopes: dict[str, list[KbBrief]] = {key_id: [] for key_id in restricted}
-    if restricted:
+def stored_scopes(db: Session, key_ids: list[str]) -> dict[str, Scopes]:
+    """各密钥的范围记录：{密钥: {资源类型: [资源编号]}}。"""
+    result: dict[str, Scopes] = {key_id: {} for key_id in key_ids}
+    if key_ids:
         rows = db.execute(
-            select(ApiKeyKb.key_id, KnowledgeBase.id, KnowledgeBase.name)
-            .join(KnowledgeBase, KnowledgeBase.id == ApiKeyKb.kb_id)
-            .where(ApiKeyKb.key_id.in_(restricted))
-            .order_by(KnowledgeBase.name)
+            select(ApiKeyScope.key_id, ApiKeyScope.resource_type, ApiKeyScope.resource_id).where(
+                ApiKeyScope.key_id.in_(key_ids)
+            )
         )
-        for key_id, kb_id, kb_name in rows:
-            scopes[key_id].append(KbBrief(id=kb_id, name=kb_name))
+        for key_id, resource_type, resource_id in rows:
+            result[key_id].setdefault(resource_type, []).append(resource_id)
+    return result
+
+
+def _named(db: Session, scopes: Scopes) -> dict[str, list[ResourceBrief]]:
+    """把范围里的编号换成名称。资源类型所属模块未启用时只显示编号；已删除的资源不显示。"""
+    out: dict[str, list[ResourceBrief]] = {}
+    for resource_type, ids in scopes.items():
+        try:
+            names = access.resource_names(db, resource_type, ids)
+        except AppError:
+            names = {i: i for i in ids}
+        out[resource_type] = sorted(
+            (ResourceBrief(id=i, name=names[i]) for i in ids if i in names), key=lambda b: b.name
+        )
+    return out
+
+
+def keys_out(db: Session, keys: list[ApiKey]) -> list[KeyOut]:
+    scopes = stored_scopes(db, [k.id for k in keys if k.scope_restricted])
     return [
-        KeyOut.model_validate(k).model_copy(update={"kb_scope": scopes.get(k.id) if k.kb_restricted else None})
+        KeyOut.model_validate(k).model_copy(
+            update={"scopes": _named(db, scopes[k.id]) if k.scope_restricted else None}
+        )
         for k in keys
     ]
 
@@ -58,30 +80,44 @@ def _check_expiry(expires_at: datetime | None) -> None:
         raise AppError(400, "INVALID_PARAM", "过期时间必须晚于当前时间")
 
 
-def _check_scope(db: Session, owner: Account, kb_ids: list[str]) -> list[str]:
-    """限定的知识库必须是所属账号本身能访问的。"""
-    kb_ids = list(dict.fromkeys(kb_ids))
-    if not kb_ids:
-        raise AppError(400, "INVALID_PARAM", "限定知识库时至少选择一个；不想限定请不传 kb_ids")
-    levels = effective_levels(db, owner, kb_ids)
-    denied = [kb_id for kb_id in kb_ids if kb_id not in levels]
-    if denied:
-        raise AppError(
-            400, "KB_FORBIDDEN", "以下知识库不存在，或密钥所属的账号没有权限", {"kb_ids": denied}
-        )
-    return kb_ids
+def _check_scope(db: Session, owner: Account, scopes: Scopes) -> Scopes:
+    """限定的资源必须是所属账号本身能访问的。"""
+    cleaned = {t: list(dict.fromkeys(ids)) for t, ids in scopes.items() if ids}
+    total = sum(len(ids) for ids in cleaned.values())
+    if not total:
+        raise AppError(400, "INVALID_PARAM", "限定范围时至少选择一项；不想限定请不传 scopes")
+    if total > MAX_SCOPE_ITEMS:
+        raise AppError(400, "INVALID_PARAM", f"限定范围最多 {MAX_SCOPE_ITEMS} 项")
+    for resource_type, ids in cleaned.items():
+        levels = access.levels(db, owner, resource_type, ids)
+        denied = [i for i in ids if i not in levels]
+        if denied:
+            raise AppError(
+                400,
+                "SCOPE_FORBIDDEN",
+                "以下资源不存在，或密钥所属的账号没有权限",
+                {"resource_type": resource_type, "ids": denied},
+            )
+    return cleaned
 
 
-def _set_scope(db: Session, key: ApiKey, kb_ids: list[str] | None) -> None:
-    db.execute(delete(ApiKeyKb).where(ApiKeyKb.key_id == key.id))
-    key.kb_restricted = kb_ids is not None
-    for kb_id in kb_ids or []:
-        db.add(ApiKeyKb(key_id=key.id, kb_id=kb_id))
+def _set_scope(db: Session, key: ApiKey, scopes: Scopes | None) -> None:
+    db.execute(delete(ApiKeyScope).where(ApiKeyScope.key_id == key.id))
+    key.scope_restricted = scopes is not None
+    for resource_type, ids in (scopes or {}).items():
+        for resource_id in ids:
+            db.add(ApiKeyScope(key_id=key.id, resource_type=resource_type, resource_id=resource_id))
+
+
+def _scope_summary(scopes: Scopes | None) -> object:
+    if scopes is None:
+        return "不限"
+    return {t: len(ids) for t, ids in scopes.items()}
 
 
 def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreateIn) -> KeyCreateOut:
     _check_expiry(body.expires_at)
-    kb_ids = _check_scope(db, owner, body.kb_ids) if body.kb_ids is not None else None
+    scopes = _check_scope(db, owner, body.scopes) if body.scopes is not None else None
     active = db.scalar(
         select(func.count())
         .select_from(ApiKey)
@@ -102,7 +138,7 @@ def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreat
     )
     db.add(key)
     db.flush()
-    _set_scope(db, key, kb_ids)
+    _set_scope(db, key, scopes)
     log_operation(
         db,
         operator.id,
@@ -112,7 +148,7 @@ def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreat
         detail={
             "owner": owner.username,
             "name": key.name,
-            "kb_count": len(kb_ids) if kb_ids is not None else "不限",
+            "scope": _scope_summary(scopes),
             "rate_limit": body.rate_limit_per_minute or "不限",
         },
     )
@@ -138,12 +174,14 @@ def update_key(db: Session, *, owner: Account, key_id: str, operator: Account, b
     if "rate_limit_per_minute" in fields:
         key.rate_limit_per_minute = body.rate_limit_per_minute
         changes["rate_limit"] = body.rate_limit_per_minute or "不限"
-    if "kb_ids" in fields:
-        kb_ids = _check_scope(db, owner, body.kb_ids) if body.kb_ids is not None else None
-        _set_scope(db, key, kb_ids)
-        changes["kb_count"] = len(kb_ids) if kb_ids is not None else "不限"
+    if "scopes" in fields:
+        scopes = _check_scope(db, owner, body.scopes) if body.scopes is not None else None
+        _set_scope(db, key, scopes)
+        changes["scope"] = _scope_summary(scopes)
     if changes:
-        log_operation(db, operator.id, "key.update", "api_key", key.id, detail={"owner": owner.username, **changes})
+        log_operation(
+            db, operator.id, "key.update", "api_key", key.id, detail={"owner": owner.username, **changes}
+        )
         db.commit()
     return keys_out(db, [key])[0]
 
@@ -162,11 +200,11 @@ def revoke_key(db: Session, *, owner_id: str, key_id: str, operator: Account) ->
 # ---------- 调用时 ----------
 
 
-def key_scope(db: Session, key: ApiKey) -> set[str] | None:
-    """密钥限定的知识库；None 表示不限定。"""
-    if not key.kb_restricted:
+def key_scopes(db: Session, key: ApiKey) -> Scopes | None:
+    """密钥限定的资源；None 表示不限定。"""
+    if not key.scope_restricted:
         return None
-    return set(db.scalars(select(ApiKeyKb.kb_id).where(ApiKeyKb.key_id == key.id)))
+    return stored_scopes(db, [key.id])[key.id]
 
 
 def check_rate_limit(key: ApiKey) -> None:

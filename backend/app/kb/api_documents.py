@@ -12,16 +12,15 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.deps import CurrentAccount, Db
-from app.auth.models import LEVEL_EDIT, LEVEL_READ, Account
+from app.auth.public import LEVEL_EDIT, LEVEL_READ, Account, CurrentAccount, Db
 from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
 from app.config import get_settings
-from app.ingest import storage, tasks, vector_store
-from app.ingest.chunking import ChunkConfig
-from app.ingest.parsers import SUPPORTED_TYPES
 from app.kb.api_kb import get_kb
+from app.kb.ingest import storage, tasks, vector_store
+from app.kb.ingest.chunking import ChunkConfig
+from app.kb.ingest.parsers import SUPPORTED_TYPES
 from app.kb.models import (
     DOC_EMBEDDING,
     DOC_FAILED,
@@ -89,7 +88,9 @@ def doc_out(db: Session, doc: Document, edited: int | None = None) -> DocumentOu
             "replacing": doc.generation > 0 and doc.status != DOC_READY,
             "edited_chunks": edited,
             "pending_file": (
-                {k: doc.pending_info[k] for k in ("name", "file_type", "file_size")} if doc.pending_info else None
+                {k: doc.pending_info[k] for k in ("name", "file_type", "file_size")}
+                if doc.pending_info
+                else None
             ),
         }
     )

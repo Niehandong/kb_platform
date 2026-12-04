@@ -1,8 +1,9 @@
-"""知识库、文档、切片的数据表。"""
+"""知识库、文档、切片、检索记录的数据表。"""
 
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,7 +30,9 @@ class KnowledgeBase(Base, TimestampMixin):
         index=True,
         comment="这个知识库使用的向量模型；入库、切片修改、检索都用它。更换后需重建索引",
     )
-    embedding_model: Mapped[str] = mapped_column(String(128), comment="向量模型名（冗余保存，便于显示和排查）")
+    embedding_model: Mapped[str] = mapped_column(
+        String(128), comment="向量模型名（冗余保存，便于显示和排查）"
+    )
     embedding_dim: Mapped[int] = mapped_column(Integer, comment="向量维度，与集合的向量字段一致")
     chunk_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, comment="默认切分设置：切分方式、分隔符、长度、重叠、标题层级"
@@ -145,3 +148,33 @@ class Chunk(Base, TimestampMixin):
         comment="与 Milvus 的同步状态：pending 待同步，synced 已同步，failed 失败",
     )
     updated_by: Mapped[str | None] = mapped_column(String(32), comment="最后修改者账号")
+
+
+class RetrievalLog(Base):
+    __tablename__ = "retrieval_log"
+    __table_args__ = (
+        Index("ix_retrieval_log_created_at", "created_at"),
+        Index("ix_retrieval_log_account_id", "account_id"),
+        {"comment": "检索记录：每次调用召回接口或召回测试的情况，按配置的天数保留"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), comment="检索时间"
+    )
+    account_id: Mapped[str] = mapped_column(String(32), comment="调用者账号")
+    api_key_id: Mapped[str | None] = mapped_column(
+        String(32), comment="使用的密钥；在管理界面做召回测试时为空"
+    )
+    kb_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, comment="本次请求检索的知识库")
+    query: Mapped[str] = mapped_column(Text, comment="查询文本")
+    mode: Mapped[str] = mapped_column(
+        String(16), comment="检索方式：vector 向量，keyword 关键字，hybrid 融合"
+    )
+    top_k: Mapped[int] = mapped_column(Integer, comment="请求返回的条数")
+    result_count: Mapped[int] = mapped_column(Integer, default=0, comment="实际返回的条数")
+    took_ms: Mapped[int] = mapped_column(Integer, default=0, comment="耗时，毫秒")
+    status: Mapped[str] = mapped_column(
+        String(16), comment="结果：ok 成功，forbidden 无权限被拒绝，error 出错"
+    )
+    error_code: Mapped[str | None] = mapped_column(String(64), comment="未成功时的错误码")

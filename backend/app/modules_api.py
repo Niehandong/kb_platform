@@ -1,0 +1,43 @@
+"""已启用模块的说明，供管理界面生成菜单、能力开关和密钥范围的选项。"""
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from app import registry
+from app.auth.public import CurrentAccount
+
+router = APIRouter(tags=["平台"])
+
+
+class CapabilityOut(BaseModel):
+    code: str
+    label: str
+    default_for_person: bool
+
+
+class ResourceTypeOut(BaseModel):
+    type: str
+    label: str
+
+
+class ModuleOut(BaseModel):
+    name: str
+    title: str
+
+
+class ModulesOut(BaseModel):
+    modules: list[ModuleOut]
+    capabilities: list[CapabilityOut]
+    resource_types: list[ResourceTypeOut]
+
+
+@router.get("/modules", response_model=ModulesOut, summary="已启用的模块、模块声明的能力和资源类型")
+def list_modules(_: CurrentAccount) -> ModulesOut:
+    return ModulesOut(
+        modules=[ModuleOut(name=m.name, title=m.title) for m in registry.modules()],
+        capabilities=[
+            CapabilityOut(code=c.code, label=c.label, default_for_person=c.default_for_person)
+            for c in registry.capabilities()
+        ],
+        resource_types=[ResourceTypeOut(type=r.type, label=r.label) for r in registry.resource_types()],
+    )

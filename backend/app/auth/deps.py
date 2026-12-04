@@ -4,16 +4,19 @@
     Authorization: Bearer <登录凭证或密钥>
 """
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth import access
+from app.auth.keys import Scopes, check_rate_limit, key_scopes
 from app.auth.models import ACCOUNT_PERSON, STATUS_ACTIVE, Account, ApiKey
-from app.auth.keys import check_rate_limit, key_scope
 from app.auth.security import API_KEY_PREFIX, decode_token, hash_api_key
 from app.common.db import get_db
 from app.common.errors import AppError
@@ -53,8 +56,42 @@ def require_admin(account: Annotated[Account, Depends(current_account)]) -> Acco
     return account
 
 
-def key_account(request: Request, cred: Credentials, db: Db) -> Account:
-    """用密钥调用的账号。密钥不存在、过期、吊销，或所属账号停用时一律返回同样的错误。"""
+@dataclass
+class KeyCaller:
+    """用密钥调用的一方：密钥、所属账号，以及密钥限定的范围。
+
+    不限定范围的密钥等同所属账号的全部权限；限定了的密钥，实际权限是所属账号的权限与范围的交集，
+    范围里没有列出的资源类型一律不能访问。
+    """
+
+    account: Account
+    key: ApiKey
+    scopes: Scopes | None
+
+    @property
+    def key_id(self) -> str:
+        return self.key.id
+
+    def allowed(self, resource_type: str) -> set[str] | None:
+        """这把密钥在这类资源上限定的编号；None 表示不限定。"""
+        if self.scopes is None:
+            return None
+        return set(self.scopes.get(resource_type, []))
+
+    def levels(
+        self, db: Session, resource_type: str, resource_ids: Iterable[str] | None = None
+    ) -> dict[str, str]:
+        """这把密钥在这类资源上的有效档位。"""
+        allowed = self.allowed(resource_type)
+        if allowed is not None:
+            resource_ids = allowed if resource_ids is None else allowed.intersection(resource_ids)
+            if not resource_ids:
+                return {}
+        return access.levels(db, self.account, resource_type, resource_ids)
+
+
+def key_caller(cred: Credentials, db: Db) -> KeyCaller:
+    """用密钥调用的一方。密钥不存在、过期、吊销，或所属账号停用时一律返回同样的错误。"""
     invalid = AppError(401, "INVALID_KEY", "密钥无效")
     if cred is None or not cred.credentials.startswith(API_KEY_PREFIX):
         raise invalid
@@ -70,13 +107,10 @@ def key_account(request: Request, cred: Credentials, db: Db) -> Account:
     if key.last_used_at is None or now - key.last_used_at > _LAST_USED_INTERVAL:
         key.last_used_at = now
         db.commit()
-    request.state.api_key_id = key.id
-    # 限定了知识库的密钥：实际权限是所属账号的权限与这个范围的交集
-    request.state.key_scope = key_scope(db, key)
-    return account
+    return KeyCaller(account=account, key=key, scopes=key_scopes(db, key))
 
 
 LoginAccount = Annotated[Account, Depends(login_account)]
 CurrentAccount = Annotated[Account, Depends(current_account)]
 AdminAccount = Annotated[Account, Depends(require_admin)]
-KeyAccount = Annotated[Account, Depends(key_account)]
+Caller = Annotated[KeyCaller, Depends(key_caller)]

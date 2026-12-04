@@ -1,4 +1,7 @@
-"""账号、密钥、分组、知识库授权的数据表。"""
+"""认证模块的数据表：账号、账号能力、分组、密钥及其范围、资源授权。
+
+这里不引用任何业务模块的表。资源用（资源类型，资源编号）表示，例如（kb，知识库编号）。
+"""
 
 from datetime import datetime
 
@@ -36,9 +39,6 @@ class Account(Base, TimestampMixin):
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), comment="密码哈希；服务账号为空")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否平台管理员")
-    can_create_kb: Mapped[bool] = mapped_column(
-        Boolean, default=True, comment="是否允许创建知识库；个人账号默认允许，管理员可以取消"
-    )
     status: Mapped[str] = mapped_column(
         String(16), default=STATUS_ACTIVE, comment="状态：active 正常，disabled 停用"
     )
@@ -75,11 +75,11 @@ class ApiKey(Base, TimestampMixin):
     last_used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment="最近一次使用时间，精确到分钟级"
     )
-    kb_restricted: Mapped[bool] = mapped_column(
+    scope_restricted: Mapped[bool] = mapped_column(
         Boolean,
         default=False,
         server_default="false",
-        comment="是否限定了知识库：false 表示等同所属账号的全部权限；true 表示只能访问 api_key_kb 中列出的知识库",
+        comment="是否限定了范围：false 表示等同所属账号的全部权限；true 表示只能访问 api_key_scope 中列出的资源",
     )
     rate_limit_per_minute: Mapped[int | None] = mapped_column(
         Integer, comment="每分钟最多调用次数，空表示不限"
@@ -87,19 +87,31 @@ class ApiKey(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(32), comment="创建者账号")
 
 
-class ApiKeyKb(Base):
-    __tablename__ = "api_key_kb"
+class ApiKeyScope(Base):
+    __tablename__ = "api_key_scope"
     __table_args__ = (
-        Index("ix_api_key_kb_kb_id", "kb_id"),
-        {"comment": "密钥限定的知识库：限定了范围的密钥只能访问这里列出的知识库（还要所属账号本身有权限）"},
+        Index("ix_api_key_scope_resource", "resource_type", "resource_id"),
+        {"comment": "密钥限定的资源：限定了范围的密钥只能访问这里列出的资源（还要所属账号本身有权限）"},
     )
 
     key_id: Mapped[str] = mapped_column(
         ForeignKey("api_key.id", ondelete="CASCADE"), primary_key=True, comment="密钥"
     )
-    kb_id: Mapped[str] = mapped_column(
-        ForeignKey("knowledge_base.id", ondelete="CASCADE"), primary_key=True, comment="知识库"
+    resource_type: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源类型，如 kb 知识库")
+    resource_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源编号")
+
+
+class AccountCapability(Base):
+    __tablename__ = "account_capability"
+    __table_args__ = {"comment": "账号能力：管理员对某个账号单独设置的能力开关；没有记录时取模块声明的默认值"}
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE"), primary_key=True, comment="账号"
     )
+    capability: Mapped[str] = mapped_column(
+        String(64), primary_key=True, comment="能力代码，如 kb.create 创建知识库"
+    )
+    allowed: Mapped[bool] = mapped_column(Boolean, comment="是否允许")
 
 
 class UserGroup(Base, TimestampMixin):
@@ -124,16 +136,17 @@ class GroupMember(Base):
     account_id: Mapped[str] = mapped_column(ForeignKey("account.id"), primary_key=True, comment="账号")
 
 
-class KbGrant(Base, TimestampMixin):
-    __tablename__ = "kb_grant"
+class ResourceGrant(Base, TimestampMixin):
+    __tablename__ = "resource_grant"
     __table_args__ = (
-        UniqueConstraint("kb_id", "subject_type", "subject_id"),
-        Index("ix_kb_grant_subject", "subject_type", "subject_id"),
-        {"comment": "知识库授权：在某个知识库上授给分组或账号一个权限档位"},
+        UniqueConstraint("resource_type", "resource_id", "subject_type", "subject_id"),
+        Index("ix_resource_grant_subject", "subject_type", "subject_id"),
+        {"comment": "资源授权：在某个资源（如知识库）上授给分组或账号一个权限档位"},
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
-    kb_id: Mapped[str] = mapped_column(ForeignKey("knowledge_base.id", ondelete="CASCADE"), comment="知识库")
+    resource_type: Mapped[str] = mapped_column(String(32), comment="资源类型，如 kb 知识库")
+    resource_id: Mapped[str] = mapped_column(String(32), comment="资源编号；资源删除时由所属模块清掉对应授权")
     subject_type: Mapped[str] = mapped_column(String(16), comment="授权对象类型：group 分组，account 账号")
     subject_id: Mapped[str] = mapped_column(String(32), comment="分组或账号的主键")
     level: Mapped[str] = mapped_column(String(16), comment="权限档位：read 只读，edit 编辑，manage 管理")

@@ -6,19 +6,17 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app import modules_api, registry
 from app.audit import api as audit_api
-from app.auth import api_accounts, api_auth, api_groups, api_open
 from app.auth.bootstrap import ensure_initial_admin
 from app.common import clients, health
 from app.common.errors import register_error_handlers
 from app.common.logging import setup_logging
 from app.config import get_settings
-from app.kb import api_chunks, api_documents, api_kb
 from app.modelhub import api as modelhub_api
 from app.modelhub.service import ensure_default_provider
 from app.ops import api as ops_api
 from app.ops.watch import Watcher
-from app.retrieval import api as retrieval_api
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +32,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.warning("创建存储桶失败，稍后可通过健康检查确认：%s", exc)
     ensure_initial_admin()
     ensure_default_provider()
+    for module in registry.modules():
+        if module.on_startup is not None:
+            module.on_startup()
+    logger.info("已启用的模块：%s", "、".join(m.title for m in registry.modules()))
     watcher = Watcher()
     watcher.start()
     logger.info("接口进程已启动")
@@ -51,16 +53,13 @@ app = FastAPI(
     openapi_url="/api/v1/openapi.json",
 )
 register_error_handlers(app)
+# 平台公共部分
 app.include_router(health.router, prefix="/api/v1")
-app.include_router(api_auth.router, prefix="/api/v1")
-app.include_router(api_accounts.router, prefix="/api/v1")
-app.include_router(api_groups.router, prefix="/api/v1")
-app.include_router(api_kb.router, prefix="/api/v1")
-app.include_router(api_documents.router, prefix="/api/v1")
-app.include_router(api_chunks.router, prefix="/api/v1")
+app.include_router(modules_api.router, prefix="/api/v1")
 app.include_router(audit_api.router, prefix="/api/v1")
 app.include_router(modelhub_api.router, prefix="/api/v1")
 app.include_router(ops_api.router, prefix="/api/v1")
-app.include_router(retrieval_api.console_router, prefix="/api/v1")
-app.include_router(api_open.router, prefix="/open/v1")
-app.include_router(retrieval_api.open_router, prefix="/open/v1")
+# 各模块（认证模块总是启用，其余按 MODULES 配置）
+for _module in registry.modules():
+    for _router, _prefix in _module.routers:
+        app.include_router(_router, prefix=_prefix)

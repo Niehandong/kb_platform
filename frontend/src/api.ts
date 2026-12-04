@@ -63,13 +63,21 @@ export function errorDetail(error: unknown): Record<string, unknown> {
 
 export type Level = "read" | "edit" | "manage";
 
+/** 已启用的模块及其声明的能力、资源类型（GET /modules） */
+export interface ModulesInfo {
+  modules: { name: string; title: string }[];
+  capabilities: { code: string; label: string; default_for_person: boolean }[];
+  resource_types: { type: string; label: string }[];
+}
+
 export interface Account {
   id: string;
   username: string;
   display_name: string;
   account_type: "person" | "service";
   is_admin: boolean;
-  can_create_kb: boolean;
+  /** 账号能力，如 { "kb.create": true }；能力由已启用的模块声明 */
+  capabilities: Record<string, boolean>;
   status: "active" | "disabled";
   must_change_password: boolean;
   last_login_at: string | null;
@@ -121,7 +129,8 @@ export interface EmbeddingModelInfo {
   enabled: boolean;
   is_default: boolean;
   checked_at: string | null;
-  kb_count: number;
+  /** 正在使用这个模型的对象数（如知识库） */
+  usage_count: number;
 }
 
 export interface ModelProvider {
@@ -219,8 +228,8 @@ export interface ApiKey {
   expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
-  /** 限定的知识库；null 表示不限定，等同所属账号的全部权限 */
-  kb_scope: { id: string; name: string }[] | null;
+  /** 限定的资源，按资源类型分组（如 kb 知识库）；null 表示不限定，等同所属账号的全部权限 */
+  scopes: Record<string, { id: string; name: string }[]> | null;
   rate_limit_per_minute: number | null;
   created_at: string;
 }

@@ -49,7 +49,7 @@ class ModelOut(BaseModel):
     enabled: bool
     is_default: bool
     checked_at: datetime | None
-    kb_count: int = Field(default=0, description="正在使用这个模型的知识库数")
+    usage_count: int = Field(default=0, description="正在使用这个模型的对象数（如知识库）")
 
 
 class ProviderOut(BaseModel):

@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8210
 
+    # 启用的业务模块，逗号分隔；认证模块总是启用。目前可选：kb（知识库）
+    MODULES: str = "kb"
+
     # 日志
     LOG_DIR: str = "logs"
     LOG_LEVEL: str = "INFO"

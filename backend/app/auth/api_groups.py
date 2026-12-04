@@ -5,7 +5,8 @@ from sqlalchemy import delete, func, select
 
 from app.audit.service import log_operation
 from app.auth.deps import AdminAccount, Db
-from app.auth.models import SUBJECT_GROUP, Account, GroupMember, KbGrant, UserGroup
+from app.auth.grants import forget_subject
+from app.auth.models import SUBJECT_GROUP, Account, GroupMember, UserGroup
 from app.auth.schemas import AccountBrief, GroupIn, GroupOut, GroupUpdateIn, MembersIn
 from app.common.errors import AppError
 
@@ -81,13 +82,11 @@ def update_group(group_id: str, body: GroupUpdateIn, admin: AdminAccount, db: Db
     return _out(group, _member_count(db, group.id))
 
 
-@router.delete("/groups/{group_id}", summary="删除分组，同时移除其成员关系和它获得的所有知识库授权")
+@router.delete("/groups/{group_id}", summary="删除分组，同时移除其成员关系和它获得的所有授权")
 def delete_group(group_id: str, admin: AdminAccount, db: Db) -> dict:
     group = _get_group(db, group_id)
     members = _member_count(db, group.id)
-    grants = db.execute(
-        delete(KbGrant).where(KbGrant.subject_type == SUBJECT_GROUP, KbGrant.subject_id == group.id)
-    ).rowcount
+    grants = forget_subject(db, SUBJECT_GROUP, group.id)
     db.execute(delete(GroupMember).where(GroupMember.group_id == group.id))
     db.delete(group)
     log_operation(

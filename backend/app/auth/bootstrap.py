@@ -27,7 +27,6 @@ def ensure_initial_admin() -> None:
             account_type=ACCOUNT_PERSON,
             password_hash=hash_password(password),
             is_admin=True,
-            can_create_kb=True,
             must_change_password=True,
         )
         db.add(account)

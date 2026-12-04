@@ -8,11 +8,11 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app import registry
 from app.common.db import SessionLocal
 from app.config import get_settings
-from app.ingest import embedding
-from app.ingest.embedding import EmbeddingError, ModelSpec
-from app.modelhub import crypto
+from app.modelhub import crypto, embedding
+from app.modelhub.embedding import EmbeddingError, ModelSpec
 from app.modelhub.models import MODEL_AVAILABLE, MODEL_OFFLINE, EmbeddingModel, ModelProvider
 
 logger = logging.getLogger(__name__)
@@ -182,12 +182,11 @@ def set_default(db: Session, model: EmbeddingModel) -> None:
 
 
 def ensure_default_provider() -> None:
-    """还没有任何模型连接时，用部署配置里的 EMBEDDING_* 生成一个默认连接，
-    并把没有设置模型的知识库（第一期建的库）归到对应的模型下。不发起网络请求。"""
+    """还没有任何模型连接时，用部署配置里的 EMBEDDING_* 生成一个默认连接。不发起网络请求。
+
+    第一期建的、还没有登记模型的知识库由知识库模块在启动时补上（app.kb.hooks.on_startup）。"""
     settings = get_settings()
     with SessionLocal() as db:
-        from app.kb.models import KnowledgeBase  # 避免循环导入
-
         if db.scalar(select(ModelProvider.id).limit(1)) is None:
             if not (settings.EMBEDDING_URL and settings.EMBEDDING_API_KEY):
                 logger.info("没有配置 EMBEDDING_URL 和 EMBEDDING_API_KEY，请平台管理员在界面上添加模型连接")
@@ -210,24 +209,17 @@ def ensure_default_provider() -> None:
             db.flush()
             logger.info("已根据部署配置创建默认模型连接 %s（%s）", base_url, settings.EMBEDDING_MODEL)
 
-        orphans = list(db.scalars(select(KnowledgeBase).where(KnowledgeBase.embedding_model_id.is_(None))))
-        if orphans:
-            provider = db.scalar(select(ModelProvider).order_by(ModelProvider.created_at).limit(1))
-            for kb in orphans:
-                model = db.scalar(
-                    select(EmbeddingModel).where(
-                        EmbeddingModel.provider_id == provider.id,  # type: ignore[union-attr]
-                        EmbeddingModel.name == kb.embedding_model,
-                    )
-                )
-                if model is None:
-                    model = EmbeddingModel(
-                        provider_id=provider.id,  # type: ignore[union-attr]
-                        name=kb.embedding_model,
-                        dim=kb.embedding_dim,
-                    )
-                    db.add(model)
-                    db.flush()
-                kb.embedding_model_id = model.id
-            logger.info("已为 %s 个知识库登记向量模型", len(orphans))
         db.commit()
+
+
+def model_usage(db: Session, model_ids: list[str]) -> dict[str, int]:
+    """各模型被多少对象使用（如知识库），由各模块登记的 model_usage 汇总。"""
+    total: dict[str, int] = {}
+    if not model_ids:
+        return total
+    for module in registry.modules():
+        if module.model_usage is None:
+            continue
+        for model_id, n in module.model_usage(db, model_ids).items():
+            total[model_id] = total.get(model_id, 0) + n
+    return total

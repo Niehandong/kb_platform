@@ -30,6 +30,7 @@ x-app: &app
     API_PORT: 8000
     LOG_DIR: /srv/logs
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    MODULES: ${MODULES:-kb}
     DB_HOST: ${DB_HOST:-postgres}
     DB_PORT: ${DB_PORT:-5432}
     DB_USER: ${DB_USER:-kb_platform}

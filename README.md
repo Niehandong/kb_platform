@@ -77,6 +77,10 @@ docker compose up -d
 - 创建知识库时选择向量模型（默认选中管理员设的默认模型），这个库的入库、切片修改和检索都用它。
 - 要换模型，在知识库「设置」里选「更换向量模型并重建」。重建期间这个库不能检索，也不能上传或修改文档；失败可以重试或换回原模型。
 
+### 模块
+
+平台由模块组成：认证模块（账号、分组、密钥、授权）总是启用；知识库模块在 `deploy/.env` 的 `MODULES` 里启用（默认 `MODULES=kb`）。界面的菜单、账号能力（如「创建知识库」）和密钥可限定的范围都按已启用的模块生成。模块的划分和新增方法见设计文档第 15 节。
+
 ## 本机开发
 
 基础组件用 Docker 运行，接口进程、任务进程和界面直接在本机运行。
@@ -119,7 +123,11 @@ npm run dev                                # http://127.0.0.1:8220
 
 ```
 backend/     接口进程与任务进程（FastAPI、RQ）
+  app/registry.py  模块注册表
+  app/auth/        认证模块      app/kb/  知识库模块（入库 ingest/、检索 retrieval/）
+  app/common、audit、modelhub、ops   平台公共部分
 frontend/    管理界面（React、Ant Design）
+  src/modules/     各模块的页面与菜单     src/platform/  外壳、登录、模型、日志、系统状态
 deploy/      一键部署：docker-compose.yaml、.env.example、nginx 配置
 docs/        设计文档、召回接口使用说明
 ```

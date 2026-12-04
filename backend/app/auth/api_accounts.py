@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 
 from app.audit.service import log_operation
 from app.auth import keys
+from app.auth.capabilities import account_out, set_capabilities
 from app.auth.deps import AdminAccount, CurrentAccount, Db
 from app.auth.models import (
     ACCOUNT_PERSON,
@@ -83,7 +84,7 @@ def list_accounts(
     items = db.scalars(
         query.order_by(Account.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
     )
-    return AccountPage(total=total, items=[AccountOut.model_validate(a) for a in items])
+    return AccountPage(total=total, items=[account_out(db, a) for a in items])
 
 
 @router.post("/accounts", response_model=AccountCreateOut, summary="创建账号，初始密码只返回这一次")
@@ -103,12 +104,13 @@ def create_account(body: AccountCreateIn, admin: AdminAccount, db: Db) -> Accoun
         account_type=body.account_type,
         password_hash=hash_password(password) if password else None,
         is_admin=body.is_admin,
-        # 服务账号不能登录，也就不能建库
-        can_create_kb=body.can_create_kb and body.account_type == ACCOUNT_PERSON,
         must_change_password=password is not None,
     )
     db.add(account)
     db.flush()
+    # 服务账号不能登录管理界面，能力不适用
+    if body.capabilities and body.account_type == ACCOUNT_PERSON:
+        set_capabilities(db, account, body.capabilities)
     log_operation(
         db,
         admin.id,
@@ -122,7 +124,7 @@ def create_account(body: AccountCreateIn, admin: AdminAccount, db: Db) -> Accoun
         },
     )
     db.commit()
-    return AccountCreateOut(account=AccountOut.model_validate(account), initial_password=password)
+    return AccountCreateOut(account=account_out(db, account), initial_password=password)
 
 
 @router.get("/accounts/import-template", summary="下载批量导入模板")
@@ -223,11 +225,12 @@ async def import_accounts(admin: AdminAccount, db: Db, file: Annotated[UploadFil
 
 
 @router.patch(
-    "/accounts/{account_id}", response_model=AccountOut, summary="修改账号：名称、管理员、建库权限、启用停用"
+    "/accounts/{account_id}", response_model=AccountOut, summary="修改账号：名称、管理员、能力、启用停用"
 )
-def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, db: Db) -> Account:
+def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, db: Db) -> AccountOut:
     account = _get_account(db, account_id)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    capabilities = changes.pop("capabilities", None)
     if account.id == admin.id and ("is_admin" in changes or "status" in changes):
         # 不允许改自己，保证平台上始终至少有一个可用的管理员
         raise AppError(400, "CANNOT_MODIFY_SELF", "不能修改自己的管理员身份或启用状态")
@@ -239,12 +242,19 @@ def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, 
         setattr(account, name, value.strip() if isinstance(value, str) and name == "display_name" else value)
     if changes.get("status") == STATUS_DISABLED:
         account.token_valid_after = next_cutoff(account.token_valid_after)
+    if capabilities:
+        if account.account_type != ACCOUNT_PERSON:
+            raise AppError(400, "INVALID_PARAM", "服务账号不能登录管理界面，不适用能力设置")
+        changed = set_capabilities(db, account, capabilities)
+        if changed:
+            before["capabilities"] = {code: not allowed for code, allowed in changed.items()}
+            changes["capabilities"] = changed
     if changes:
         log_operation(
             db, admin.id, "account.update", "account", account.id, detail={"before": before, "after": changes}
         )
         db.commit()
-    return account
+    return account_out(db, account)
 
 
 @router.post(

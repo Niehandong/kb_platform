@@ -14,14 +14,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.deps import CurrentAccount, Db
-from app.auth.models import LEVEL_EDIT, Account
+from app.auth.public import LEVEL_EDIT, Account, CurrentAccount, Db
 from app.common.db import new_id
 from app.common.errors import AppError
-from app.ingest import vector_store
-from app.ingest.embedding import EmbeddingError, embed_query
-from app.modelhub.service import spec_for
 from app.kb.api_documents import chunk_out, get_document
+from app.kb.ingest import vector_store
 from app.kb.models import (
     DOC_PENDING_CONFIRM,
     DOC_READY,
@@ -33,6 +30,8 @@ from app.kb.models import (
     KnowledgeBase,
 )
 from app.kb.schemas import ChunkCreateIn, ChunkOut, ChunkUpdateIn
+from app.modelhub.embedding import EmbeddingError, embed_query
+from app.modelhub.service import spec_for
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["切片"])
@@ -77,10 +76,14 @@ def _clean(content: str) -> str:
     return content
 
 
-def _vector(db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str) -> list[float]:
+def _vector(
+    db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str
+) -> list[float]:
     try:
         spec = spec_for(db, kb.embedding_model_id)
-        return embed_query(vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec)
+        return embed_query(
+            vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec
+        )
     except EmbeddingError as exc:
         logger.warning("切片向量化失败：%s", exc)
         raise AppError(503, "EMBEDDING_UNAVAILABLE", f"向量模型暂时不能调用，修改未保存：{exc}") from exc

@@ -873,3 +873,60 @@ React + Vite + TypeScript + Ant Design，源码在 `frontend/`。
 
 内存不足导致的 etcd 超时属于主机资源问题，平台侧不做内存限制（限制后 Milvus 会被直接杀掉，更糟），在 README 中说明现象与处理。
 
+
+## 15. 模块化拆分（2026-12-04 确定）
+
+### 15.1 目标
+
+平台按功能拆成模块，以后加功能（下一个是聊天）时只新增一个模块的前后端代码，并在配置里启用，不改动已有模块。本期拆出两个模块：
+
+- **认证模块（auth，必选）**：账号、分组、登录、密钥，以及通用的授权记录。它不认识"知识库"，只认识"某类资源的某个编号"。
+- **知识库模块（kb，可选）**：知识库、文档、切片、入库、检索、检索记录。通过认证模块对外的接口判断"这个人或这把密钥是谁、能访问哪些资源"。
+
+PDF 解析、TXT 切分等入库效果的优化放到之后做，本期不改。
+
+### 15.2 决定
+
+- 仍然是一套部署（8 个容器、一个接口进程、一个任务进程），只在代码上分模块；不拆成多个服务。
+- 启用哪些模块由 `deploy/.env` 的 `MODULES` 决定（例如 `MODULES=kb`）；认证模块总是启用。界面按接口返回的已启用模块生成菜单和页面。
+- 依赖方向：业务模块可以使用认证模块（只通过 `app/auth/public.py`）和平台公共部分（common、audit、modelhub、ops）；平台公共部分的接口层用认证模块做身份校验。认证模块、平台公共部分都不导入任何业务模块，业务模块之间也不互相导入（有测试检查）。需要业务模块配合的地方（资源名称、权限计算、中断恢复、运行状态、每日维护、模型占用）由业务模块在自己的 `module.py` 里向注册表登记回调。
+- 业务模块的表不论是否启用都会建好（`app/models.py` 自动收集各模块的 models.py），启用、停用模块不需要改数据库。
+- **授权通用化**：`kb_grant` 改为 `resource_grant`（资源类型 + 资源编号 + 授权对象 + 档位），知识库是 `resource_type = 'kb'`。
+- **密钥范围通用化**：`api_key_kb` 改为 `api_key_scope`（密钥 + 资源类型 + 资源编号），`api_key.kb_restricted` 改为 `scope_restricted`。不限定的密钥等同所属账号的全部权限；限定了的密钥只能访问列出的资源，未列出的资源类型一律不能访问（以后启用新模块，旧的限定密钥不会自动获得新模块的权限）。资源删除时清掉对应的授权和范围记录，但密钥仍保持"限定"状态。
+- **账号能力通用化**：`account.can_create_kb` 改为 `account_capability` 表（账号 + 能力代码 + 是否允许）。能力由模块声明，带个人账号的默认值；没有记录时取默认值。知识库模块声明 `kb.create`（创建知识库，默认允许）。管理员在账号页按已启用模块列出的能力勾选。
+- 对外召回接口（`/open/v1`）的地址、参数、返回保持不变；`GET /open/v1/me` 增加这把密钥本身的信息（名称、有效期、频率上限、限定范围）。
+- 管理接口中密钥的 `kb_ids`/`kb_scope` 改为通用的 `scopes`（按资源类型分组），账号的 `can_create_kb` 改为 `capabilities`。
+
+### 15.3 目录
+
+```
+backend/app/
+  common/      基础设施：数据库、Redis、错误、日志、任务队列、健康检查
+  registry.py  模块注册表：模块定义、启用列表、各类回调
+  audit/       操作日志、每日维护
+  modelhub/    模型连接与调用（向量接口调用从 ingest 移入）
+  ops/         系统状态与中断恢复（具体恢复哪些任务由模块登记）
+  auth/        认证模块；对其他模块公开的内容集中在 auth/public.py
+  kb/          知识库模块；入库在 kb/ingest/，检索在 kb/retrieval/
+frontend/src/
+  platform/    外壳、登录、模型、日志、系统状态
+  modules/auth、modules/kb   各模块的页面、菜单和路由
+```
+
+### 15.4 新增一个模块（以聊天为例）
+
+后端：
+1. 建 `backend/app/chat/`，写数据表（`models.py`）、接口、`module.py`。`module.py` 里声明路由，需要的话声明能力（如 `chat.use`）、资源类型（如 `assistant`，并给出权限计算和名称查询）、中断恢复、运行状态、每日维护等回调。
+2. 用到身份和权限时只从 `app.auth.public` 导入：登录的人用 `CurrentAccount`，密钥调用用 `Caller`（`caller.levels(db, "assistant")` 已经处理了密钥的限定范围）。
+3. 生成数据库迁移；`deploy/.env` 的 `MODULES` 加上 `chat`。
+
+前端：
+1. 建 `frontend/src/modules/chat/`，写页面和 `index.tsx`（菜单、路由、日志标签页），加到 `modules/index.ts`。
+2. 操作日志的中文名写在 `labels.ts` 并加到 `modules/labels.ts`；资源类型可以被密钥限定时，在 `scope.ts` 提供可选项并加到 `modules/scopes.ts`。
+
+不需要改认证模块、平台公共部分和知识库模块。
+
+### 15.5 数据迁移
+
+迁移 `3c5e0a7d9b21` 把旧表的数据搬到通用表：`kb_grant` 全部转为 `resource_grant`（类型 kb），`api_key_kb` 转为 `api_key_scope`，被取消建库权限的个人账号转为 `account_capability` 中的 `kb.create = false`。可以降级回上一版本。
+

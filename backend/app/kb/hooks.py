@@ -1,0 +1,131 @@
+"""知识库模块登记给平台的回调：启动补数据、中断恢复、运行状态、每日维护、模型占用。"""
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from app.common.db import SessionLocal
+from app.config import get_settings
+from app.kb.ingest import tasks
+from app.kb.models import (
+    DOC_EMBEDDING,
+    DOC_FAILED,
+    DOC_PARSING,
+    KB_DELETING,
+    KB_REBUILDING,
+    Document,
+    KnowledgeBase,
+    RetrievalLog,
+)
+from app.modelhub.models import EmbeddingModel, ModelProvider
+from app.ops.recovery import GRACE, requeue
+from app.registry import StatusItem
+
+logger = logging.getLogger(__name__)
+
+JOB_NAMES = {
+    "parse_document": "解析文档",
+    "embed_document": "向量化入库",
+    "rebuild_knowledge_base": "重建索引",
+    "delete_knowledge_base": "删除知识库",
+}
+
+
+def on_startup() -> None:
+    """把没有登记向量模型的知识库（第一期建的库）归到第一个模型连接下的同名模型。"""
+    with SessionLocal() as db:
+        orphans = list(db.scalars(select(KnowledgeBase).where(KnowledgeBase.embedding_model_id.is_(None))))
+        provider = db.scalar(select(ModelProvider).order_by(ModelProvider.created_at).limit(1))
+        if not orphans or provider is None:
+            return
+        for kb in orphans:
+            model = db.scalar(
+                select(EmbeddingModel).where(
+                    EmbeddingModel.provider_id == provider.id, EmbeddingModel.name == kb.embedding_model
+                )
+            )
+            if model is None:
+                model = EmbeddingModel(provider_id=provider.id, name=kb.embedding_model, dim=kb.embedding_dim)
+                db.add(model)
+                db.flush()
+            kb.embedding_model_id = model.id
+        db.commit()
+        logger.info("已为 %s 个知识库登记向量模型", len(orphans))
+
+
+def recover() -> dict[str, list[str]]:
+    """停在「解析中」「向量化中」的文档和「重建中」「删除中」的知识库，重新入队。"""
+    cutoff = datetime.now(UTC) - GRACE
+    plan: dict[str, list[str]] = {name: [] for name in JOB_NAMES}
+    with SessionLocal() as db:
+        docs = db.execute(
+            select(Document.id, Document.status).where(
+                Document.status.in_((DOC_PARSING, DOC_EMBEDDING)), Document.updated_at < cutoff
+            )
+        ).all()
+        for doc_id, status in docs:
+            plan["parse_document" if status == DOC_PARSING else "embed_document"].append(doc_id)
+        kbs = db.execute(
+            select(KnowledgeBase.id, KnowledgeBase.status).where(
+                KnowledgeBase.updated_at < cutoff,
+                (KnowledgeBase.status == KB_DELETING)
+                | ((KnowledgeBase.status == KB_REBUILDING) & KnowledgeBase.rebuild_error.is_(None)),
+            )
+        ).all()
+        for kb_id, status in kbs:
+            plan["rebuild_knowledge_base" if status == KB_REBUILDING else "delete_knowledge_base"].append(
+                kb_id
+            )
+    return requeue(
+        plan,
+        {name: getattr(tasks, name) for name in JOB_NAMES},
+        {"rebuild_knowledge_base": 6 * 3600},
+    )
+
+
+def status(db: Session) -> tuple[list[StatusItem], list[str]]:
+    def docs(doc_status: str) -> int:
+        return db.scalar(select(func.count()).select_from(Document).where(Document.status == doc_status)) or 0
+
+    rebuilding = dict(
+        db.execute(
+            select(KnowledgeBase.rebuild_error.is_(None), func.count())
+            .where(KnowledgeBase.status == KB_REBUILDING)
+            .group_by(KnowledgeBase.rebuild_error.is_(None))
+        ).all()
+    )
+    failed_rebuilds = rebuilding.get(False, 0)
+    items = [
+        StatusItem("解析中的文档", docs(DOC_PARSING)),
+        StatusItem("向量化中的文档", docs(DOC_EMBEDDING)),
+        StatusItem("处理失败的文档", docs(DOC_FAILED)),
+        StatusItem("重建中的知识库", rebuilding.get(True, 0)),
+        StatusItem("重建失败的知识库", failed_rebuilds),
+    ]
+    warnings = [f"{failed_rebuilds} 个知识库重建索引失败，期间不能检索"] if failed_rebuilds else []
+    return items, warnings
+
+
+def purge_retrieval_logs() -> int:
+    """删除超过保留天数的检索记录，返回删除的条数。"""
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().RETRIEVAL_LOG_KEEP_DAYS)
+    with SessionLocal() as db:
+        removed = db.execute(delete(RetrievalLog).where(RetrievalLog.created_at < cutoff)).rowcount
+        db.commit()
+    return removed
+
+
+def daily() -> str:
+    return f"清理检索记录 {purge_retrieval_logs()} 条"
+
+
+def model_usage(db: Session, model_ids: list[str]) -> dict[str, int]:
+    return dict(
+        db.execute(
+            select(KnowledgeBase.embedding_model_id, func.count())
+            .where(KnowledgeBase.embedding_model_id.in_(model_ids))
+            .group_by(KnowledgeBase.embedding_model_id)
+        ).all()
+    )

@@ -38,11 +38,24 @@ Authorization: Bearer kb-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 密钥只在创建时显示一次。泄露后在管理界面吊销即可，吊销立刻生效。
 
-验证密钥是否可用：
+验证密钥是否可用，并查看它代表哪个账号、有哪些限制：
 
 ```bash
 curl http://平台地址:8200/open/v1/me -H "Authorization: Bearer $KB_KEY"
 ```
+
+```json
+{
+  "id": "…", "username": "diag-assistant", "display_name": "诊断助手", "account_type": "service",
+  "key": {
+    "id": "…", "name": "诊断助手生产环境", "key_prefix": "kbp_ab12cd34",
+    "expires_at": null, "rate_limit_per_minute": 60,
+    "scopes": {"kb": [{"id": "3f2a…", "name": "调阻机常见问题"}]}
+  }
+}
+```
+
+`key.scopes` 为 `null` 表示这把密钥没有限定范围，等同所属账号的全部权限；否则按资源类型列出限定的范围（`kb` 是知识库）。
 
 ## 2. 查看能检索哪些知识库
 

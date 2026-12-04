@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.audit.service import log_operation
 from app.auth import keys
+from app.auth.capabilities import account_out
 from app.auth.deps import CurrentAccount, Db, LoginAccount
 from app.auth.models import ACCOUNT_PERSON, STATUS_ACTIVE, Account
 from app.auth.schemas import (
@@ -91,12 +92,12 @@ def login(body: LoginIn, db: Db) -> LoginOut:
     db.commit()
     token, expires_at = create_token(account.id, account.token_valid_after)
     logger.info("登录成功：%s", username)
-    return LoginOut(token=token, expires_at=expires_at, account=AccountOut.model_validate(account))
+    return LoginOut(token=token, expires_at=expires_at, account=account_out(db, account))
 
 
 @router.get("/auth/me", response_model=AccountOut, summary="当前登录的账号")
-def me(account: LoginAccount) -> Account:
-    return account
+def me(account: LoginAccount, db: Db) -> AccountOut:
+    return account_out(db, account)
 
 
 @router.post("/auth/change-password", response_model=LoginOut, summary="修改自己的密码")
@@ -113,7 +114,7 @@ def change_password(body: ChangePasswordIn, account: LoginAccount, db: Db) -> Lo
     log_operation(db, account.id, "auth.change_password", "account", account.id)
     db.commit()
     token, expires_at = create_token(account.id, account.token_valid_after)
-    return LoginOut(token=token, expires_at=expires_at, account=AccountOut.model_validate(account))
+    return LoginOut(token=token, expires_at=expires_at, account=account_out(db, account))
 
 
 @router.get("/me/keys", response_model=list[KeyOut], summary="我的密钥列表")
@@ -126,7 +127,9 @@ def create_my_key(body: KeyCreateIn, account: CurrentAccount, db: Db) -> KeyCrea
     return keys.create_key(db, owner=account, operator=account, body=body)
 
 
-@router.patch("/me/keys/{key_id}", response_model=KeyOut, summary="修改我的密钥：名称、过期时间、限定的知识库、调用频率")
+@router.patch(
+    "/me/keys/{key_id}", response_model=KeyOut, summary="修改我的密钥：名称、过期时间、限定范围、调用频率"
+)
 def update_my_key(key_id: str, body: KeyUpdateIn, account: CurrentAccount, db: Db):
     return keys.update_key(db, owner=account, key_id=key_id, operator=account, body=body)
 

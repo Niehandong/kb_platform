@@ -7,22 +7,21 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.deps import CurrentAccount, Db
-from app.auth.models import (
+from app.auth import public as auth
+from app.auth.public import (
     LEVEL_EDIT,
     LEVEL_MANAGE,
     LEVEL_READ,
     SUBJECT_ACCOUNT,
-    SUBJECT_GROUP,
     Account,
-    KbGrant,
-    UserGroup,
+    CurrentAccount,
+    Db,
+    ResourceGrant,
 )
-from app.auth.permissions import effective_levels, require_kb_level
 from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
-from app.ingest import tasks, vector_store
+from app.kb.ingest import tasks, vector_store
 from app.kb.models import (
     DOC_EMBEDDING,
     DOC_PARSING,
@@ -32,6 +31,7 @@ from app.kb.models import (
     Document,
     KnowledgeBase,
 )
+from app.kb.permissions import CAPABILITY_CREATE, RESOURCE_TYPE
 from app.kb.schemas import GrantIn, GrantOut, KbCreateIn, KbOut, KbUpdateIn, SwitchModelIn
 from app.modelhub.models import EmbeddingModel, ModelProvider
 from app.modelhub.service import default_model, model_problem, selectable_models
@@ -42,7 +42,7 @@ router = APIRouter(tags=["知识库"])
 
 def get_kb(db: Session, account: Account, kb_id: str, required: str) -> tuple[KnowledgeBase, str]:
     """取知识库并校验权限，返回（知识库，当前账号的档位）。正在删除的知识库视为不存在。"""
-    level = require_kb_level(db, account, kb_id, required)
+    level = auth.require_level(db, account, RESOURCE_TYPE, kb_id, required)
     kb = db.get(KnowledgeBase, kb_id)
     if kb is None or kb.status == KB_DELETING:
         raise AppError(404, "NOT_FOUND", "知识库不存在")
@@ -90,7 +90,7 @@ def _document_count(db: Session, kb_id: str) -> int:
 
 @router.get("/knowledge-bases", response_model=list[KbOut], summary="我能访问的知识库")
 def list_kbs(account: CurrentAccount, db: Db) -> list[KbOut]:
-    levels = effective_levels(db, account)
+    levels = auth.levels(db, account, RESOURCE_TYPE)
     if not levels:
         return []
     kbs = db.scalars(
@@ -108,8 +108,7 @@ def list_kbs(account: CurrentAccount, db: Db) -> list[KbOut]:
 
 @router.post("/knowledge-bases", response_model=KbOut, summary="创建知识库，创建者自动获得管理权限")
 def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
-    if not (account.is_admin or account.can_create_kb):
-        raise AppError(403, "FORBIDDEN", "你没有创建知识库的权限，请联系平台管理员开通")
+    auth.require_capability(db, account, CAPABILITY_CREATE, "你没有创建知识库的权限，请联系平台管理员开通")
     model = _pick_model(db, body.embedding_model_id)
     kb_id = new_id()
     kb = KnowledgeBase(
@@ -127,17 +126,24 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
     )
     db.add(kb)
     db.flush()
-    db.add(
-        KbGrant(
-            kb_id=kb.id,
-            subject_type=SUBJECT_ACCOUNT,
-            subject_id=account.id,
-            level=LEVEL_MANAGE,
-            granted_by=account.id,
-        )
+    auth.put_grant(
+        db,
+        resource_type=RESOURCE_TYPE,
+        resource_id=kb.id,
+        subject_type=SUBJECT_ACCOUNT,
+        subject_id=account.id,
+        level=LEVEL_MANAGE,
+        operator_id=account.id,
+        check_subject=False,
     )
     log_operation(
-        db, account.id, "kb.create", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name, "model": model.name}
+        db,
+        account.id,
+        "kb.create",
+        "knowledge_base",
+        kb.id,
+        kb_id=kb.id,
+        detail={"name": kb.name, "model": model.name},
     )
     try:
         vector_store.create_collection(kb.collection_name, kb.embedding_dim)
@@ -264,23 +270,10 @@ def switch_model(kb_id: str, body: SwitchModelIn, account: CurrentAccount, db: D
     return _out(db, kb, level, _document_count(db, kb.id))
 
 
-# ---------- 授权 ----------
+# ---------- 授权（记录由认证模块保存，这里只做知识库层面的校验和日志） ----------
 
 
-def _subject_names(db: Session, grants: list[KbGrant]) -> dict[tuple[str, str], str]:
-    account_ids = [g.subject_id for g in grants if g.subject_type == SUBJECT_ACCOUNT]
-    group_ids = [g.subject_id for g in grants if g.subject_type == SUBJECT_GROUP]
-    names: dict[tuple[str, str], str] = {}
-    if account_ids:
-        for a in db.scalars(select(Account).where(Account.id.in_(account_ids))):
-            names[(SUBJECT_ACCOUNT, a.id)] = f"{a.display_name}（{a.username}）"
-    if group_ids:
-        for g in db.scalars(select(UserGroup).where(UserGroup.id.in_(group_ids))):
-            names[(SUBJECT_GROUP, g.id)] = g.name
-    return names
-
-
-def _grant_out(grant: KbGrant, names: dict[tuple[str, str], str]) -> GrantOut:
+def _grant_out(grant: ResourceGrant, names: dict[tuple[str, str], str]) -> GrantOut:
     return GrantOut(
         id=grant.id,
         subject_type=grant.subject_type,
@@ -291,24 +284,11 @@ def _grant_out(grant: KbGrant, names: dict[tuple[str, str], str]) -> GrantOut:
     )
 
 
-def _ensure_manager_remains(db: Session, kb_id: str, excluding_grant_id: str) -> None:
-    """除了要改动的这一条之外，必须还有别的「管理」授权，否则知识库会变成无人可管。"""
-    others = db.scalar(
-        select(func.count())
-        .select_from(KbGrant)
-        .where(KbGrant.kb_id == kb_id, KbGrant.level == LEVEL_MANAGE, KbGrant.id != excluding_grant_id)
-    )
-    if not others:
-        raise AppError(
-            400, "LAST_MANAGER", "这是最后一个「管理」授权，不能取消或降级；请先把管理权限授给其他人"
-        )
-
-
 @router.get("/knowledge-bases/{kb_id}/grants", response_model=list[GrantOut], summary="知识库的授权列表")
 def list_grants(kb_id: str, account: CurrentAccount, db: Db) -> list[GrantOut]:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
-    grants = list(db.scalars(select(KbGrant).where(KbGrant.kb_id == kb.id).order_by(KbGrant.created_at)))
-    names = _subject_names(db, grants)
+    grants = auth.list_grants(db, RESOURCE_TYPE, kb.id)
+    names = auth.subject_names(db, grants)
     return [_grant_out(g, names) for g in grants]
 
 
@@ -319,34 +299,16 @@ def list_grants(kb_id: str, account: CurrentAccount, db: Db) -> list[GrantOut]:
 )
 def put_grant(kb_id: str, body: GrantIn, account: CurrentAccount, db: Db) -> GrantOut:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
-    subject = db.get(UserGroup if body.subject_type == SUBJECT_GROUP else Account, body.subject_id)
-    if subject is None:
-        raise AppError(400, "INVALID_PARAM", "授权对象不存在")
-
-    grant = db.scalar(
-        select(KbGrant).where(
-            KbGrant.kb_id == kb.id,
-            KbGrant.subject_type == body.subject_type,
-            KbGrant.subject_id == body.subject_id,
-        )
+    grant, before = auth.put_grant(
+        db,
+        resource_type=RESOURCE_TYPE,
+        resource_id=kb.id,
+        subject_type=body.subject_type,
+        subject_id=body.subject_id,
+        level=body.level,
+        operator_id=account.id,
     )
-    before = grant.level if grant else None
-    if grant is None:
-        grant = KbGrant(
-            kb_id=kb.id,
-            subject_type=body.subject_type,
-            subject_id=body.subject_id,
-            level=body.level,
-            granted_by=account.id,
-        )
-        db.add(grant)
-    elif grant.level != body.level:
-        if grant.level == LEVEL_MANAGE:
-            _ensure_manager_remains(db, kb.id, grant.id)
-        grant.level = body.level
-        grant.granted_by = account.id
-    db.flush()
-    names = _subject_names(db, [grant])
+    names = auth.subject_names(db, [grant])
     if before != body.level:
         log_operation(
             db,
@@ -369,12 +331,9 @@ def put_grant(kb_id: str, body: GrantIn, account: CurrentAccount, db: Db) -> Gra
 @router.delete("/knowledge-bases/{kb_id}/grants/{grant_id}", summary="取消授权")
 def delete_grant(kb_id: str, grant_id: str, account: CurrentAccount, db: Db) -> dict:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
-    grant = db.get(KbGrant, grant_id)
-    if grant is None or grant.kb_id != kb.id:
-        raise AppError(404, "NOT_FOUND", "授权不存在")
-    if grant.level == LEVEL_MANAGE:
-        _ensure_manager_remains(db, kb.id, grant.id)
-    names = _subject_names(db, [grant])
+    grant = auth.get_grant(db, RESOURCE_TYPE, kb.id, grant_id)
+    names = auth.subject_names(db, [grant])
+    auth.remove_grant(db, grant)
     log_operation(
         db,
         account.id,
@@ -388,6 +347,5 @@ def delete_grant(kb_id: str, grant_id: str, account: CurrentAccount, db: Db) -> 
             "level": grant.level,
         },
     )
-    db.delete(grant)
     db.commit()
     return {"removed": 1}

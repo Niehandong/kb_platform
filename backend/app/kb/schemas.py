@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.ingest.chunking import ChunkConfig
+from app.kb.ingest.chunking import ChunkConfig
 
 Level = Literal["read", "edit", "manage"]
 
