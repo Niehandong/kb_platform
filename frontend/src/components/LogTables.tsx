@@ -33,6 +33,7 @@ const ACTION_TEXT: Record<string, string> = {
   "account.import": "批量导入账号",
   "auth.change_password": "修改密码",
   "key.create": "创建密钥",
+  "key.update": "修改密钥",
   "key.revoke": "吊销密钥",
   "group.create": "创建分组",
   "group.update": "修改分组",
@@ -183,6 +184,9 @@ const DETAIL_NAMES: Record<string, string> = {
   subject_type: "对象类型",
   account_type: "账号类型",
   is_admin: "管理员",
+  kb_count: "限定知识库数",
+  rate_limit: "每分钟上限",
+  expires_at: "过期时间",
 };
 
 function describe(detail: Record<string, unknown>): string {

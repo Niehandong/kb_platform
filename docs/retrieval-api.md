@@ -6,7 +6,7 @@
 
 ## 平台做什么，不做什么
 
-- **做**：校验权限，把问题转成向量，在你指定的知识库里取回相关的切片。
+- **做**：校验权限，把问题转成向量，在你指定的知识库（或密钥能访问的全部知识库）里取回相关的切片。
 - **不做**：重排序、问题改写、多轮检索、生成答案。这些由应用自己决定怎么做。
 
 拿到的是候选切片。要更高的准确率，建议多取一些（例如 20 条）再用重排序模型筛选。
@@ -19,12 +19,22 @@
 Authorization: Bearer kb-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-密钥代表一个账号，能检索的知识库就是这个账号有权限的知识库。
+密钥代表创建它的账号。**不加限制时，密钥能访问的知识库就是这个账号有权限的全部知识库**，包括这个账号自己创建的库。
 
 | 用途 | 做法 |
 |---|---|
+| 读取自己的知识库 | 登录管理界面，自己建库、上传文档，然后在「我的密钥」里创建密钥 |
 | 应用长期使用 | 请平台管理员创建一个**服务账号**并为它创建密钥，再由各知识库的管理者把知识库授权给这个服务账号（或它所在的分组） |
-| 个人写脚本、调试 | 登录管理界面，在「我的密钥」里自己创建 |
+
+创建密钥时可以加三种限制，创建后也可以随时修改，改动立刻生效：
+
+| 限制 | 效果 |
+|---|---|
+| 限定知识库 | 只能访问勾选的知识库。实际权限是「账号本人的权限」与「勾选范围」的交集：账号失去某个库的权限后，密钥也随之失去 |
+| 每分钟调用上限 | 超过后返回 `429 RATE_LIMITED`，响应头 `Retry-After` 给出需要等待的秒数，下一分钟恢复 |
+| 过期时间 | 到期后密钥失效 |
+
+交给某个程序使用的密钥，建议限定它需要的知识库并设置调用上限。
 
 密钥只在创建时显示一次。泄露后在管理界面吊销即可，吊销立刻生效。
 
@@ -46,7 +56,7 @@ curl http://平台地址:8200/open/v1/knowledge-bases -H "Authorization: Bearer 
 ]
 ```
 
-`id` 就是检索时要用的知识库编号。
+`id` 就是检索时要用的知识库编号。限定了知识库的密钥只列出范围内的库。
 
 ## 3. 检索
 
@@ -56,12 +66,22 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
   -d '{"query": "划线机中转台卡料怎么处理", "kb_ids": ["3f2a…"], "top_k": 5}'
 ```
 
+不指定知识库，在密钥能访问的全部库里检索：
+
+```bash
+curl -X POST http://平台地址:8200/open/v1/retrieval/search \
+  -H "Authorization: Bearer $KB_KEY" -H "Content-Type: application/json" \
+  -d '{"query": "划线机中转台卡料怎么处理"}'
+```
+
+**指定和不指定的区别**：指定的知识库里只要有一个不能检索（没有权限、正在重建索引等），整个请求报错，不会悄悄少查；不指定时，暂时不能检索的库会被跳过，并在响应的 `skipped` 里说明。
+
 ### 请求参数
 
 | 参数 | 必填 | 说明 |
 |---|---|---|
 | `query` | 是 | 问题，最长 2000 字 |
-| `kb_ids` | 是 | 要检索的知识库编号，1 到 10 个。**必须明确给出** |
+| `kb_ids` | 否 | 要检索的知识库编号，1 到 20 个。**不传时在这把密钥能访问的全部知识库里检索**，超过 20 个时报错 `TOO_MANY_KBS`，请改为指定或给密钥限定知识库 |
 | `mode` | 否 | `hybrid` 融合（默认）、`vector` 向量、`keyword` 关键字 |
 | `top_k` | 否 | 返回条数，默认 10，最多 50 |
 | `score_threshold` | 否 | 只在 `vector` 模式下有效，丢弃相似度低于该值的结果 |
@@ -97,7 +117,9 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
       "score": 0.0328,
       "metadata": {"heading_path": null, "page": null, "tags": {"产品线": "划线机"}}
     }
-  ]
+  ],
+  "kb_ids": ["3f2a…"],
+  "skipped": []
 }
 ```
 
@@ -109,6 +131,8 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 | `metadata.page` | 所在页码，只有 PDF 有 |
 | `metadata.tags` | 文档上传时填写的标签 |
 | `score_type` | 这次 `score` 的含义，见下表 |
+| `kb_ids` | 这次实际检索了哪些知识库 |
+| `skipped` | 不指定知识库时，因暂时不能检索而跳过的库：`kb_id`、`kb_name`、`reason` |
 
 ### 分数的含义
 
@@ -118,7 +142,7 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 | `bm25` | `keyword` 模式且只检索一个知识库 | 关键字相关度，只能在这一次结果内比较大小 |
 | `rrf` | `hybrid` 模式，或 `keyword` 模式检索多个知识库 | 按名次合并得到，只表示先后顺序，数值本身没有意义 |
 
-**同时检索多个知识库时**：`vector` 模式按相似度统一排序；`hybrid` 和 `keyword` 模式按各库内的名次合并，即每个库的第 1 名排在前面，然后是各库的第 2 名，同名次按 `kb_ids` 里的先后顺序。需要更精确的跨库排序，请在应用里做重排序。
+**同时检索多个知识库时**：`vector` 模式按相似度统一排序；`hybrid` 和 `keyword` 模式按各库内的名次合并，即每个库的第 1 名排在前面，然后是各库的第 2 名，同名次按 `kb_ids` 里的先后顺序（不指定知识库时按知识库名称）。需要更精确的跨库排序，请在应用里做重排序。
 
 ## 4. 取切片的上下文
 
@@ -144,11 +168,13 @@ curl "http://平台地址:8200/open/v1/knowledge-bases/3f2a…/chunks/9c1e…/ne
 | HTTP 状态 | `code` | 原因与处理 |
 |---|---|---|
 | 400 | `INVALID_PARAM` | 参数不对，`detail.errors` 里有具体字段 |
+| 400 | `TOO_MANY_KBS` | 没有指定知识库，而密钥能访问的超过 20 个。请用 `kb_ids` 指定，或给密钥限定知识库 |
 | 401 | `INVALID_KEY` | 密钥不存在、已过期、已吊销，或所属账号已停用 |
-| 403 | `KB_FORBIDDEN` | `kb_ids` 里有不存在或没有权限的知识库，`detail.kb_ids` 列出是哪些。**只要有一个不行，整个请求都被拒绝**，不会只返回有权限的那部分 |
+| 403 | `KB_FORBIDDEN` | `kb_ids` 里有不存在、没有权限或不在密钥限定范围内的知识库，`detail.kb_ids` 列出是哪些。**只要有一个不行，整个请求都被拒绝**，不会只返回有权限的那部分 |
 | 404 | `NOT_FOUND` | 切片不存在，或已被停用、删除 |
 | 409 | `KB_REBUILDING` | 知识库正在重建索引，稍后再试 |
 | 409 | `KB_NEEDS_REBUILD` | 平台更换过向量模型，这个知识库还没重建索引，不能做向量检索；可以先用 `keyword` 模式 |
+| 429 | `RATE_LIMITED` | 超过了这把密钥的每分钟调用上限。按响应头 `Retry-After` 等待后重试 |
 | 503 | `EMBEDDING_UNAVAILABLE` | 向量模型服务暂时不可用或被限流。可以稍后重试，或改用 `keyword` 模式 |
 | 503 | `VECTOR_STORE_UNAVAILABLE` | 向量库暂时不可用 |
 
@@ -167,13 +193,12 @@ import httpx
 BASE = "http://平台地址:8200/open/v1"
 HEADERS = {"Authorization": "Bearer kb-…"}
 
-def search(query: str, kb_ids: list[str], top_k: int = 10, mode: str = "hybrid") -> list[dict]:
-    response = httpx.post(
-        f"{BASE}/retrieval/search",
-        headers=HEADERS,
-        json={"query": query, "kb_ids": kb_ids, "top_k": top_k, "mode": mode},
-        timeout=30,
-    )
+def search(query: str, kb_ids: list[str] | None = None, top_k: int = 10, mode: str = "hybrid") -> list[dict]:
+    """kb_ids 不传时检索密钥能访问的全部知识库。"""
+    body = {"query": query, "top_k": top_k, "mode": mode}
+    if kb_ids:
+        body["kb_ids"] = kb_ids
+    response = httpx.post(f"{BASE}/retrieval/search", headers=HEADERS, json=body, timeout=30)
     if response.status_code != 200:
         error = response.json()
         raise RuntimeError(f"检索失败：{error['code']} {error['message']}")

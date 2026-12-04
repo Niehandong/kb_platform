@@ -207,14 +207,17 @@ export default function Accounts() {
           {
             title: "可创建知识库",
             width: 120,
-            render: (_, a) => (
-              <Checkbox
-                checked={a.can_create_kb || a.is_admin}
-                disabled={a.is_admin}
-                aria-label={`${a.display_name} 是否可以创建知识库`}
-                onChange={(e) => update(a, { can_create_kb: e.target.checked }, "已修改")}
-              />
-            ),
+            render: (_, a) =>
+              a.account_type === "service" ? (
+                <span className="muted">—</span>
+              ) : (
+                <Checkbox
+                  checked={a.can_create_kb || a.is_admin}
+                  disabled={a.is_admin}
+                  aria-label={`${a.display_name} 是否可以创建知识库`}
+                  onChange={(e) => update(a, { can_create_kb: e.target.checked }, "已修改")}
+                />
+              ),
           },
           { title: "状态", width: 90, render: (_, a) => (a.status === "active" ? <Tag color="green">正常</Tag> : <Tag>已停用</Tag>) },
           {
@@ -276,7 +279,7 @@ export default function Accounts() {
           form={form}
           layout="vertical"
           preserve={false}
-          initialValues={{ account_type: "person", is_admin: false, can_create_kb: false }}
+          initialValues={{ account_type: "person", is_admin: false, can_create_kb: true }}
         >
           <Form.Item label="类型" name="account_type">
             <Radio.Group
@@ -310,9 +313,11 @@ export default function Accounts() {
               </Form.Item>
             </>
           )}
-          <Form.Item name="can_create_kb" valuePropName="checked" style={{ marginBottom: 0 }}>
-            <Checkbox>可以创建知识库</Checkbox>
-          </Form.Item>
+          {type !== "service" && (
+            <Form.Item name="can_create_kb" valuePropName="checked" style={{ marginBottom: 0 }}>
+              <Checkbox>可以创建知识库</Checkbox>
+            </Form.Item>
+          )}
         </Form>
       </Modal>
 
@@ -328,7 +333,11 @@ export default function Accounts() {
             {keysOf.account_type === "person" && (
               <p className="muted">个人账号的密钥代表本人，只能由本人创建。这里可以查看和吊销。</p>
             )}
-            <KeyManager basePath={`/accounts/${keysOf.id}/keys`} canCreate={keysOf.account_type === "service"} />
+            <KeyManager
+              basePath={`/accounts/${keysOf.id}/keys`}
+              canCreate={keysOf.account_type === "service"}
+              ownerHint="这个账号"
+            />
           </>
         )}
       </Drawer>

@@ -24,11 +24,12 @@ MAX_NEIGHBORS = 5
     "/retrieval/search",
     response_model=SearchOut,
     summary="检索",
-    description="在指定的知识库中检索。必须明确给出知识库；只要其中一个不存在或没有只读权限，"
-    "整个请求返回 403 并列出是哪些。平台不做重排序，返回的是召回的候选。",
+    description="指定知识库时，只要其中一个不存在、没有权限或暂时不能检索，整个请求报错并列出是哪些；"
+    "不指定时在这把密钥能访问的全部知识库中检索（最多 20 个），暂时不能检索的跳过并在 skipped 中说明。"
+    "平台不做重排序，返回的是召回的候选。",
 )
 def search(body: SearchIn, request: Request, account: KeyAccount, db: Db) -> SearchOut:
-    return service.search(db, account, body, getattr(request.state, "api_key_id", None))
+    return service.search(db, account, body, request.state.api_key_id, _scope(request))
 
 
 @console_router.post("/recall-test", response_model=SearchOut, summary="召回测试，参数与召回接口相同")
@@ -36,9 +37,20 @@ def recall_test(body: SearchIn, account: CurrentAccount, db: Db) -> SearchOut:
     return service.search(db, account, body, None)
 
 
+def _scope(request: Request) -> set[str] | None:
+    """密钥限定的知识库，由密钥鉴权时放入；None 表示不限定。"""
+    return getattr(request.state, "key_scope", None)
+
+
+def _key_levels(db: Session, account: Account, request: Request, kb_ids: list[str] | None = None) -> dict[str, str]:
+    levels = effective_levels(db, account, kb_ids)
+    scope = _scope(request)
+    return levels if scope is None else {k: v for k, v in levels.items() if k in scope}
+
+
 @open_router.get("/knowledge-bases", response_model=list[OpenKbOut], summary="这把密钥可以检索的知识库")
-def list_kbs(account: KeyAccount, db: Db) -> list[OpenKbOut]:
-    levels = effective_levels(db, account)
+def list_kbs(request: Request, account: KeyAccount, db: Db) -> list[OpenKbOut]:
+    levels = _key_levels(db, account, request)
     if not levels:
         return []
     kbs = db.scalars(
@@ -63,8 +75,8 @@ def list_kbs(account: KeyAccount, db: Db) -> list[OpenKbOut]:
     ]
 
 
-def _require_kb(db: Session, account: Account, kb_id: str) -> None:
-    kb = db.get(KnowledgeBase, kb_id) if kb_id in effective_levels(db, account, [kb_id]) else None
+def _require_kb(db: Session, account: Account, request: Request, kb_id: str) -> None:
+    kb = db.get(KnowledgeBase, kb_id) if kb_id in _key_levels(db, account, request, [kb_id]) else None
     if kb is None or kb.status == KB_DELETING:
         raise AppError(403, "KB_FORBIDDEN", "以下知识库不存在或没有权限", {"kb_ids": [kb_id]})
 
@@ -105,8 +117,8 @@ def _get_chunk(db: Session, kb_id: str, chunk_id: str) -> tuple[Chunk, str]:
 @open_router.get(
     "/knowledge-bases/{kb_id}/chunks/{chunk_id}", response_model=OpenChunkOut, summary="按切片 ID 取原文"
 )
-def get_chunk(kb_id: str, chunk_id: str, account: KeyAccount, db: Db) -> OpenChunkOut:
-    _require_kb(db, account, kb_id)
+def get_chunk(kb_id: str, chunk_id: str, request: Request, account: KeyAccount, db: Db) -> OpenChunkOut:
+    _require_kb(db, account, request, kb_id)
     return _chunk_out(*_get_chunk(db, kb_id, chunk_id))
 
 
@@ -118,12 +130,13 @@ def get_chunk(kb_id: str, chunk_id: str, account: KeyAccount, db: Db) -> OpenChu
 def get_neighbors(
     kb_id: str,
     chunk_id: str,
+    request: Request,
     account: KeyAccount,
     db: Db,
     before: Annotated[int, Query(ge=0, le=MAX_NEIGHBORS)] = 1,
     after: Annotated[int, Query(ge=0, le=MAX_NEIGHBORS)] = 1,
 ) -> NeighborsOut:
-    _require_kb(db, account, kb_id)
+    _require_kb(db, account, request, kb_id)
     chunk, doc_name = _get_chunk(db, kb_id, chunk_id)
     same_doc = _visible_chunks(kb_id).where(Chunk.doc_id == chunk.doc_id)
     # 按序号取紧邻的若干个；中间有停用的切片时跳过它们

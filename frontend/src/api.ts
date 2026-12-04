@@ -172,6 +172,9 @@ export interface ApiKey {
   expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
+  /** 限定的知识库；null 表示不限定，等同所属账号的全部权限 */
+  kb_scope: { id: string; name: string }[] | null;
+  rate_limit_per_minute: number | null;
   created_at: string;
 }
 

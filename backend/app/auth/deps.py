@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.models import ACCOUNT_PERSON, STATUS_ACTIVE, Account, ApiKey
+from app.auth.keys import check_rate_limit, key_scope
 from app.auth.security import API_KEY_PREFIX, decode_token, hash_api_key
 from app.common.db import get_db
 from app.common.errors import AppError
@@ -64,11 +65,14 @@ def key_account(request: Request, cred: Credentials, db: Db) -> Account:
     account = db.get(Account, key.account_id)
     if account is None or account.status != STATUS_ACTIVE:
         raise invalid
+    check_rate_limit(key)
     # 最近使用时间只精确到分钟级，避免每次调用都写库
     if key.last_used_at is None or now - key.last_used_at > _LAST_USED_INTERVAL:
         key.last_used_at = now
         db.commit()
     request.state.api_key_id = key.id
+    # 限定了知识库的密钥：实际权限是所属账号的权限与这个范围的交集
+    request.state.key_scope = key_scope(db, key)
     return account
 
 

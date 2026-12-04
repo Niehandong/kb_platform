@@ -23,7 +23,7 @@ from app.config import get_settings
 from app.ingest.embedding import EmbeddingError, embed_query
 from app.ingest.vector_store import OUTPUT_FIELDS, tokenize_for_search
 from app.kb.models import KB_DELETING, KB_REBUILDING, KnowledgeBase
-from app.retrieval.schemas import SearchFilter, SearchHit, SearchIn, SearchOut
+from app.retrieval.schemas import MAX_KBS, SearchFilter, SearchHit, SearchIn, SearchOut, SkippedKb
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +31,19 @@ RRF_K = 60
 _pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="retrieval")
 
 
-def search(db: Session, account: Account, body: SearchIn, api_key_id: str | None) -> SearchOut:
-    """执行一次检索并写检索记录。被拒绝和出错的请求也会记录。"""
+def search(
+    db: Session, account: Account, body: SearchIn, api_key_id: str | None, scope: set[str] | None = None
+) -> SearchOut:
+    """执行一次检索并写检索记录。被拒绝和出错的请求也会记录。
+
+    scope：密钥限定的知识库，None 表示不限定（等同账号本人的权限）。
+    """
     started = time.perf_counter()
     status, error_code, count = "ok", None, 0
+    searched: list[str] = list(body.kb_ids or [])
     try:
-        result = _search(db, account, body)
+        result = _search(db, account, body, scope)
+        searched = result.kb_ids
         result.took_ms = round((time.perf_counter() - started) * 1000)
         count = len(result.results)
         return result
@@ -47,13 +54,14 @@ def search(db: Session, account: Account, body: SearchIn, api_key_id: str | None
         status, error_code = "error", "INTERNAL_ERROR"
         raise
     finally:
-        _write_log(account.id, api_key_id, body, status, error_code, count, started)
+        _write_log(account.id, api_key_id, body, searched, status, error_code, count, started)
 
 
 def _write_log(
     account_id: str,
     api_key_id: str | None,
     body: SearchIn,
+    kb_ids: list[str],
     status: str,
     error_code: str | None,
     count: int,
@@ -66,7 +74,7 @@ def _write_log(
                 RetrievalLog(
                     account_id=account_id,
                     api_key_id=api_key_id,
-                    kb_ids=body.kb_ids,
+                    kb_ids=kb_ids,
                     query=body.query,
                     mode=body.mode,
                     top_k=body.top_k,
@@ -81,9 +89,17 @@ def _write_log(
         logger.exception("写检索记录失败")
 
 
-def _authorized_kbs(db: Session, account: Account, kb_ids: list[str]) -> list[KnowledgeBase]:
-    """只要有一个知识库不存在或无权限，整个请求拒绝，不悄悄跳过。"""
+def _levels(db: Session, account: Account, scope: set[str] | None, kb_ids: list[str] | None = None) -> dict[str, str]:
+    """账号的有效权限，再与密钥限定的范围取交集。"""
     levels = effective_levels(db, account, kb_ids)
+    return levels if scope is None else {k: v for k, v in levels.items() if k in scope}
+
+
+def _authorized_kbs(
+    db: Session, account: Account, kb_ids: list[str], scope: set[str] | None
+) -> list[KnowledgeBase]:
+    """只要有一个知识库不存在或无权限，整个请求拒绝，不悄悄跳过。"""
+    levels = _levels(db, account, scope, kb_ids)
     kbs = {
         kb.id: kb
         for kb in db.scalars(
@@ -95,6 +111,61 @@ def _authorized_kbs(db: Session, account: Account, kb_ids: list[str]) -> list[Kn
         # 不存在和无权限返回同样的错误，不泄露知识库是否存在
         raise AppError(403, "KB_FORBIDDEN", "以下知识库不存在或没有权限", {"kb_ids": denied})
     return [kbs[kb_id] for kb_id in kb_ids]
+
+
+def _unavailable_reason(kb: KnowledgeBase, use_vector: bool) -> tuple[str, str] | None:
+    """知识库暂时不能按本次方式检索的原因：（错误码，说明）；可以检索时返回 None。"""
+    if kb.status == KB_REBUILDING:
+        return "KB_REBUILDING", "正在重建索引，暂时不能检索"
+    if use_vector and kb.embedding_model != get_settings().EMBEDDING_MODEL:
+        return "KB_NEEDS_REBUILD", "入库时使用的向量模型与当前配置不同，需要重建索引后才能做向量检索"
+    return None
+
+
+def _resolve_kbs(
+    db: Session, account: Account, body: SearchIn, scope: set[str] | None
+) -> tuple[list[KnowledgeBase], list[SkippedKb]]:
+    """确定本次检索哪些知识库。
+
+    指定了知识库：任何一个不能检索都整体报错，调用方明确要的库不能悄悄少查。
+    没有指定：在能访问的全部库里检索，暂时不能检索的跳过并在结果里说明。
+    """
+    use_vector = body.mode in ("vector", "hybrid")
+    if body.kb_ids is not None:
+        kbs = _authorized_kbs(db, account, body.kb_ids, scope)
+        problems: dict[str, tuple[str, list[str]]] = {}
+        for kb in kbs:
+            reason = _unavailable_reason(kb, use_vector)
+            if reason:
+                problems.setdefault(reason[0], (reason[1], []))[1].append(kb.id)
+        for code, (message, ids) in problems.items():
+            raise AppError(409, code, f"以下知识库{message}", {"kb_ids": ids})
+        return kbs, []
+
+    levels = _levels(db, account, scope)
+    kbs = list(
+        db.scalars(
+            select(KnowledgeBase)
+            .where(KnowledgeBase.id.in_(levels), KnowledgeBase.status != KB_DELETING)
+            .order_by(KnowledgeBase.name, KnowledgeBase.id)
+        )
+    )
+    if len(kbs) > MAX_KBS:
+        raise AppError(
+            400,
+            "TOO_MANY_KBS",
+            f"这把密钥能访问 {len(kbs)} 个知识库，一次最多检索 {MAX_KBS} 个。"
+            "请在请求里用 kb_ids 指定，或给密钥限定知识库",
+            {"accessible": len(kbs), "max": MAX_KBS},
+        )
+    usable, skipped = [], []
+    for kb in kbs:
+        reason = _unavailable_reason(kb, use_vector)
+        if reason:
+            skipped.append(SkippedKb(kb_id=kb.id, kb_name=kb.name, reason=reason[1]))
+        else:
+            usable.append(kb)
+    return usable, skipped
 
 
 def build_filter(search_filter: SearchFilter | None) -> str:
@@ -109,22 +180,15 @@ def build_filter(search_filter: SearchFilter | None) -> str:
     return " and ".join(parts)
 
 
-def _search(db: Session, account: Account, body: SearchIn) -> SearchOut:
-    kbs = _authorized_kbs(db, account, body.kb_ids)
-    rebuilding = [kb.id for kb in kbs if kb.status == KB_REBUILDING]
-    if rebuilding:
-        raise AppError(409, "KB_REBUILDING", "以下知识库正在重建索引，暂时不能检索", {"kb_ids": rebuilding})
-    settings = get_settings()
+def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | None) -> SearchOut:
+    kbs, skipped = _resolve_kbs(db, account, body, scope)
+    kb_ids = [kb.id for kb in kbs]
     use_vector = body.mode in ("vector", "hybrid")
-    if use_vector:
-        stale = [kb.id for kb in kbs if kb.embedding_model != settings.EMBEDDING_MODEL]
-        if stale:
-            raise AppError(
-                409,
-                "KB_NEEDS_REBUILD",
-                "以下知识库入库时使用的向量模型与当前配置不同，需要重建索引后才能做向量检索",
-                {"kb_ids": stale},
-            )
+    if not kbs:
+        score_type = {"vector": "cosine", "keyword": "bm25"}.get(body.mode, "rrf")
+        return SearchOut(
+            mode=body.mode, score_type=score_type, took_ms=0, results=[], kb_ids=[], skipped=skipped  # type: ignore[arg-type]
+        )
 
     vector: list[float] | None = None
     if use_vector:
@@ -145,7 +209,9 @@ def _search(db: Session, account: Account, body: SearchIn) -> SearchOut:
     hits, score_type = merge(per_kb, body.mode, body.top_k)
     if body.mode == "vector" and body.score_threshold is not None:
         hits = [h for h in hits if h.score >= body.score_threshold]
-    return SearchOut(mode=body.mode, score_type=score_type, took_ms=0, results=hits)  # type: ignore[arg-type]
+    return SearchOut(
+        mode=body.mode, score_type=score_type, took_ms=0, results=hits, kb_ids=kb_ids, skipped=skipped  # type: ignore[arg-type]
+    )
 
 
 def _search_one(

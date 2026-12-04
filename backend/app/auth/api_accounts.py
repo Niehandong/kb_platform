@@ -36,6 +36,7 @@ from app.auth.schemas import (
     KeyCreateIn,
     KeyCreateOut,
     KeyOut,
+    KeyUpdateIn,
     ResetPasswordOut,
 )
 from app.auth.security import generate_password, hash_password, next_cutoff
@@ -102,7 +103,8 @@ def create_account(body: AccountCreateIn, admin: AdminAccount, db: Db) -> Accoun
         account_type=body.account_type,
         password_hash=hash_password(password) if password else None,
         is_admin=body.is_admin,
-        can_create_kb=body.can_create_kb,
+        # 服务账号不能登录，也就不能建库
+        can_create_kb=body.can_create_kb and body.account_type == ACCOUNT_PERSON,
         must_change_password=password is not None,
     )
     db.add(account)
@@ -279,6 +281,14 @@ def create_account_key(account_id: str, body: KeyCreateIn, admin: AdminAccount, 
         # 个人账号的密钥代表本人，只能由本人创建
         raise AppError(400, "INVALID_PARAM", "只能为服务账号创建密钥，个人账号的密钥由本人创建")
     return keys.create_key(db, owner=account, operator=admin, body=body)
+
+
+@router.patch("/accounts/{account_id}/keys/{key_id}", response_model=KeyOut, summary="修改服务账号的密钥")
+def update_account_key(account_id: str, key_id: str, body: KeyUpdateIn, admin: AdminAccount, db: Db):
+    account = _get_account(db, account_id)
+    if account.account_type != ACCOUNT_SERVICE:
+        raise AppError(400, "INVALID_PARAM", "个人账号的密钥由本人修改")
+    return keys.update_key(db, owner=account, key_id=key_id, operator=admin, body=body)
 
 
 @router.delete("/accounts/{account_id}/keys/{key_id}", response_model=KeyOut, summary="吊销某个账号的密钥")

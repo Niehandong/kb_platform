@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.ingest.vector_store import search_tokens
 
-MAX_KBS = 10
+MAX_KBS = 20
 MAX_TOP_K = 50
 _ID = re.compile(r"^[0-9a-f]{32}$")
 # 标签名会拼进 Milvus 的过滤表达式，不允许出现引号、反斜杠和方括号
@@ -36,7 +36,12 @@ class SearchFilter(BaseModel):
 
 class SearchIn(BaseModel):
     query: str = Field(min_length=1, max_length=2000, description="查询文本")
-    kb_ids: list[str] = Field(min_length=1, max_length=MAX_KBS, description="要检索的知识库，1 到 10 个")
+    kb_ids: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_KBS,
+        description="要检索的知识库，1 到 20 个。不传表示这把密钥能访问的全部知识库（超过 20 个时报错）",
+    )
     mode: Literal["vector", "keyword", "hybrid"] = Field(
         default="hybrid", description="vector 向量检索，keyword 关键字检索，hybrid 两路融合"
     )
@@ -55,9 +60,9 @@ class SearchIn(BaseModel):
 
     @field_validator("kb_ids")
     @classmethod
-    def _check_kb_ids(cls, value: list[str]) -> list[str]:
+    def _check_kb_ids(cls, value: list[str] | None) -> list[str] | None:
         # 格式不对的 ID 不在这里报错：它们会在权限判定时和「不存在」一样被拒绝
-        return list(dict.fromkeys(value))
+        return None if value is None else list(dict.fromkeys(value))
 
 
 class SearchHit(BaseModel):
@@ -72,6 +77,12 @@ class SearchHit(BaseModel):
     metadata: dict[str, Any] = Field(description="章节标题路径 heading_path、页码 page、自定义标签 tags")
 
 
+class SkippedKb(BaseModel):
+    kb_id: str
+    kb_name: str
+    reason: str
+
+
 class SearchOut(BaseModel):
     mode: str
     score_type: Literal["cosine", "bm25", "rrf"] = Field(
@@ -80,6 +91,11 @@ class SearchOut(BaseModel):
     )
     took_ms: int
     results: list[SearchHit]
+    kb_ids: list[str] = Field(default_factory=list, description="实际检索了哪些知识库")
+    skipped: list[SkippedKb] = Field(
+        default_factory=list, description="未指定知识库时，因暂时不能检索而跳过的知识库及原因"
+    )
+
 
 
 class OpenKbOut(BaseModel):

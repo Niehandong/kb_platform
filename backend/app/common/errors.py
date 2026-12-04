@@ -29,7 +29,10 @@ def _body(code: str, message: str, detail: Any = None) -> dict[str, Any]:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
-        return JSONResponse(_body(exc.code, exc.message, exc.detail), status_code=exc.status)
+        headers = None
+        if exc.status == 429 and "retry_after_seconds" in exc.detail:
+            headers = {"Retry-After": str(exc.detail["retry_after_seconds"])}
+        return JSONResponse(_body(exc.code, exc.message, exc.detail), status_code=exc.status, headers=headers)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:

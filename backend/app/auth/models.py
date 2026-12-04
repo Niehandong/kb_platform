@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.db import Base, TimestampMixin, new_id
@@ -36,7 +36,9 @@ class Account(Base, TimestampMixin):
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), comment="密码哈希；服务账号为空")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否平台管理员")
-    can_create_kb: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否允许创建知识库")
+    can_create_kb: Mapped[bool] = mapped_column(
+        Boolean, default=True, comment="是否允许创建知识库；个人账号默认允许，管理员可以取消"
+    )
     status: Mapped[str] = mapped_column(
         String(16), default=STATUS_ACTIVE, comment="状态：active 正常，disabled 停用"
     )
@@ -73,7 +75,31 @@ class ApiKey(Base, TimestampMixin):
     last_used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment="最近一次使用时间，精确到分钟级"
     )
+    kb_restricted: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="false",
+        comment="是否限定了知识库：false 表示等同所属账号的全部权限；true 表示只能访问 api_key_kb 中列出的知识库",
+    )
+    rate_limit_per_minute: Mapped[int | None] = mapped_column(
+        Integer, comment="每分钟最多调用次数，空表示不限"
+    )
     created_by: Mapped[str] = mapped_column(String(32), comment="创建者账号")
+
+
+class ApiKeyKb(Base):
+    __tablename__ = "api_key_kb"
+    __table_args__ = (
+        Index("ix_api_key_kb_kb_id", "kb_id"),
+        {"comment": "密钥限定的知识库：限定了范围的密钥只能访问这里列出的知识库（还要所属账号本身有权限）"},
+    )
+
+    key_id: Mapped[str] = mapped_column(
+        ForeignKey("api_key.id", ondelete="CASCADE"), primary_key=True, comment="密钥"
+    )
+    kb_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_base.id", ondelete="CASCADE"), primary_key=True, comment="知识库"
+    )
 
 
 class UserGroup(Base, TimestampMixin):

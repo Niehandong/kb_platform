@@ -16,6 +16,7 @@ from app.auth.schemas import (
     KeyCreateIn,
     KeyCreateOut,
     KeyOut,
+    KeyUpdateIn,
     LoginIn,
     LoginOut,
 )
@@ -123,6 +124,11 @@ def list_my_keys(account: CurrentAccount, db: Db) -> list:
 @router.post("/me/keys", response_model=KeyCreateOut, summary="创建我的密钥，明文只返回这一次")
 def create_my_key(body: KeyCreateIn, account: CurrentAccount, db: Db) -> KeyCreateOut:
     return keys.create_key(db, owner=account, operator=account, body=body)
+
+
+@router.patch("/me/keys/{key_id}", response_model=KeyOut, summary="修改我的密钥：名称、过期时间、限定的知识库、调用频率")
+def update_my_key(key_id: str, body: KeyUpdateIn, account: CurrentAccount, db: Db):
+    return keys.update_key(db, owner=account, key_id=key_id, operator=account, body=body)
 
 
 @router.delete("/me/keys/{key_id}", response_model=KeyOut, summary="吊销我的密钥")
