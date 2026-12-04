@@ -44,8 +44,8 @@ _CHECKS: dict[str, Callable[[], str]] = {
 }
 
 
-@router.get("/health", summary="检查接口进程及各依赖组件是否可用")
-def health() -> JSONResponse:
+def check_all() -> dict[str, Any]:
+    """逐个检查组件，返回每个组件的结果。"""
     components: dict[str, Any] = {}
     for name, check in _CHECKS.items():
         started = time.perf_counter()
@@ -56,5 +56,11 @@ def health() -> JSONResponse:
             logger.warning("健康检查失败：%s：%s", name, exc)
             components[name] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
         components[name]["took_ms"] = round((time.perf_counter() - started) * 1000)
+    return components
+
+
+@router.get("/health", summary="检查接口进程及各依赖组件是否可用")
+def health() -> JSONResponse:
+    components = check_all()
     ok = all(c["ok"] for c in components.values())
     return JSONResponse({"ok": ok, "components": components}, status_code=200 if ok else 503)

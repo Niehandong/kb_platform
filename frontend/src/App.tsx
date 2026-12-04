@@ -1,6 +1,7 @@
 import {
   ApiOutlined,
   AuditOutlined,
+  DashboardOutlined,
   DatabaseOutlined,
   KeyOutlined,
   SearchOutlined,
@@ -21,6 +22,7 @@ import Logs from "./pages/Logs";
 import Models from "./pages/Models";
 import MyKeys from "./pages/MyKeys";
 import RecallTest from "./pages/RecallTest";
+import SystemStatus from "./pages/SystemStatus";
 
 function Shell() {
   const { account, signOut } = useAuth();
@@ -40,6 +42,7 @@ function Shell() {
           { key: "/groups", icon: <TeamOutlined />, label: "分组" },
           { key: "/models", icon: <ApiOutlined />, label: "模型" },
           { key: "/logs", icon: <AuditOutlined />, label: "日志" },
+          { key: "/system", icon: <DashboardOutlined />, label: "系统状态" },
         ]
       : []),
   ];
@@ -127,6 +130,7 @@ export default function App() {
           <Route path="/groups" element={<Groups />} />
           <Route path="/models" element={<Models />} />
           <Route path="/logs" element={<Logs />} />
+          <Route path="/system" element={<SystemStatus />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/kb" replace />} />

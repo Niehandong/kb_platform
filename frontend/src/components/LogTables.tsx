@@ -50,6 +50,7 @@ const ACTION_TEXT: Record<string, string> = {
   "model.provider_detect": "检测模型列表",
   "model.provider_delete": "删除模型连接",
   "model.update": "修改向量模型",
+  "system.recover": "恢复中断的任务",
   "kb.grant": "授权",
   "kb.revoke": "取消授权",
   "doc.upload": "上传文档",
@@ -73,6 +74,7 @@ const ACTION_GROUPS = [
   { value: "group", label: "分组" },
   { value: "key", label: "密钥" },
   { value: "model", label: "模型" },
+  { value: "system", label: "系统" },
 ];
 
 const MODE: Record<string, string> = { vector: "向量", keyword: "关键字", hybrid: "融合" };
@@ -198,6 +200,10 @@ const DETAIL_NAMES: Record<string, string> = {
   api_key: "密钥",
   is_default: "设为默认",
   model: "向量模型",
+  parse_document: "解析文档",
+  embed_document: "向量化入库",
+  rebuild_knowledge_base: "重建索引",
+  delete_knowledge_base: "删除知识库",
 };
 
 function describe(detail: Record<string, unknown>): string {

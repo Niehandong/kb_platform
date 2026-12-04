@@ -37,7 +37,33 @@ docker compose down                  # 停止，数据保留
 curl http://127.0.0.1:8200/api/v1/health   # 健康检查
 ```
 
-运行日志在 `deploy/volumes/logs/api/app.log` 和 `deploy/volumes/logs/worker/app.log`，每天午夜归档，保留 30 天。
+运行日志在 `deploy/volumes/logs/api/app.log` 和 `deploy/volumes/logs/worker/app.log`，每天午夜归档，保留 30 天。容器自身的输出每个容器最多保留 3 个 20MB 的文件。
+
+### 运行状态与故障恢复
+
+平台管理员在界面的「系统状态」页可以看到各组件、任务进程、排队情况和数据盘余量；数据盘剩余不足 10% 或 5GB、任务进程停止或卡死、组件不可用时，页面顶部会列出告警。
+
+- **任务中断会自动恢复**。任务进程崩溃重启、Redis 数据丢失（例如磁盘写满）之后，停在「解析中」「向量化中」的文档和「重建中」「删除中」的知识库，会在 5 分钟内被自动重新排队；也可以在「系统状态」页点「立即恢复中断的任务」。
+- **磁盘写满**会让 Redis 和数据库拒绝写入。清理出空间后 Redis 会自动恢复写入，中断的任务按上一条自动恢复。
+- **内存不足**时 Milvus 依赖的 etcd 会超时，Milvus 会自行重启；重启期间检索返回 503，恢复后无需处理。机器内存紧张时请减少同机运行的其他服务。
+- **Milvus 数据损坏或丢失**：在知识库「设置」里点「重建索引」，从数据库里的切片重新生成。
+- Redis 内存上限默认 512MB（`deploy/.env` 里的 `REDIS_MAXMEMORY`），满了只淘汰查询缓存等带过期时间的数据，任务队列不受影响。
+
+### 备份
+
+```bash
+cd deploy && ./backup.sh        # 备份到 deploy/volumes/backups/<时间>/，默认保留 14 天
+```
+
+备份包括数据库、平台密钥文件（登录凭证和模型连接的密钥都用它加密）和上传的原始文件。Milvus 不需要备份，恢复数据库后在各知识库里重建索引即可。建议用 cron 每天执行，并把备份目录同步到另一台机器。
+
+恢复（导入到空的数据库，例如新机器，或先移走 `deploy/volumes/postgres`）：停止服务后，把备份里的 `secrets/` 放回 `deploy/volumes/secrets/`，`minio.tar.gz` 解压到 `deploy/volumes/`，再导入数据库：
+
+```bash
+docker compose up -d postgres
+gunzip -c volumes/backups/<时间>/postgres.sql.gz | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+docker compose up -d
+```
 
 ### 使用已有的 PostgreSQL、Redis、MinIO 或 Milvus
 
