@@ -19,8 +19,8 @@ from app.auth.permissions import effective_levels
 from app.common.clients import get_milvus
 from app.common.db import SessionLocal
 from app.common.errors import AppError
-from app.config import get_settings
 from app.ingest.embedding import EmbeddingError, embed_query
+from app.modelhub.service import model_problem, spec_for
 from app.ingest.vector_store import OUTPUT_FIELDS, tokenize_for_search
 from app.kb.models import KB_DELETING, KB_REBUILDING, KnowledgeBase
 from app.retrieval.schemas import MAX_KBS, SearchFilter, SearchHit, SearchIn, SearchOut, SkippedKb
@@ -113,12 +113,14 @@ def _authorized_kbs(
     return [kbs[kb_id] for kb_id in kb_ids]
 
 
-def _unavailable_reason(kb: KnowledgeBase, use_vector: bool) -> tuple[str, str] | None:
+def _unavailable_reason(db: Session, kb: KnowledgeBase, use_vector: bool) -> tuple[str, str] | None:
     """知识库暂时不能按本次方式检索的原因：（错误码，说明）；可以检索时返回 None。"""
     if kb.status == KB_REBUILDING:
         return "KB_REBUILDING", "正在重建索引，暂时不能检索"
-    if use_vector and kb.embedding_model != get_settings().EMBEDDING_MODEL:
-        return "KB_NEEDS_REBUILD", "入库时使用的向量模型与当前配置不同，需要重建索引后才能做向量检索"
+    if use_vector:
+        problem = model_problem(db, kb.embedding_model_id)
+        if problem:
+            return "KB_MODEL_UNAVAILABLE", f"不能做向量检索（{problem}），可以改用关键字检索"
     return None
 
 
@@ -135,7 +137,7 @@ def _resolve_kbs(
         kbs = _authorized_kbs(db, account, body.kb_ids, scope)
         problems: dict[str, tuple[str, list[str]]] = {}
         for kb in kbs:
-            reason = _unavailable_reason(kb, use_vector)
+            reason = _unavailable_reason(db, kb, use_vector)
             if reason:
                 problems.setdefault(reason[0], (reason[1], []))[1].append(kb.id)
         for code, (message, ids) in problems.items():
@@ -160,7 +162,7 @@ def _resolve_kbs(
         )
     usable, skipped = [], []
     for kb in kbs:
-        reason = _unavailable_reason(kb, use_vector)
+        reason = _unavailable_reason(db, kb, use_vector)
         if reason:
             skipped.append(SkippedKb(kb_id=kb.id, kb_name=kb.name, reason=reason[1]))
         else:
@@ -190,10 +192,14 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
             mode=body.mode, score_type=score_type, took_ms=0, results=[], kb_ids=[], skipped=skipped  # type: ignore[arg-type]
         )
 
-    vector: list[float] | None = None
+    # 每个向量模型把查询文本向量化一次；不同知识库可能用不同的模型
+    vectors: dict[str, list[float]] = {}
     if use_vector:
+        model_ids = list(dict.fromkeys(kb.embedding_model_id for kb in kbs))
         try:
-            vector = embed_query(body.query)
+            specs = [spec_for(db, model_id) for model_id in model_ids]
+            for model_id, vector in zip(model_ids, _pool.map(lambda s: embed_query(body.query, s), specs), strict=True):
+                vectors[model_id] = vector  # type: ignore[index]
         except EmbeddingError as exc:
             logger.warning("查询文本向量化失败：%s", exc)
             raise AppError(503, "EMBEDDING_UNAVAILABLE", "向量模型服务暂时不可用，可改用关键字检索") from exc
@@ -201,14 +207,18 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
     expr = build_filter(body.filter)
     keyword = tokenize_for_search(body.query)
     try:
-        per_kb = list(_pool.map(lambda kb: _search_one(kb, body, vector, keyword, expr), kbs))
+        per_kb = list(
+            _pool.map(lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr), kbs)  # type: ignore[arg-type]
+        )
     except Exception as exc:
         logger.exception("在向量库中检索失败")
         raise AppError(503, "VECTOR_STORE_UNAVAILABLE", "向量库暂时不可用") from exc
 
-    hits, score_type = merge(per_kb, body.mode, body.top_k)
     if body.mode == "vector" and body.score_threshold is not None:
-        hits = [h for h in hits if h.score >= body.score_threshold]
+        # 各库的余弦分数来自各自的模型，阈值在各库内、合并之前生效
+        per_kb = [[h for h in hits if h.score >= body.score_threshold] for hits in per_kb]
+    same_model = len({kb.embedding_model_id for kb in kbs}) == 1
+    hits, score_type = merge(per_kb, body.mode, body.top_k, same_model=same_model)
     return SearchOut(
         mode=body.mode, score_type=score_type, took_ms=0, results=hits, kb_ids=kb_ids, skipped=skipped  # type: ignore[arg-type]
     )
@@ -268,16 +278,18 @@ def _to_hit(kb: KnowledgeBase, hit: dict[str, Any]) -> SearchHit:
     )
 
 
-def merge(per_kb: list[list[SearchHit]], mode: str, top_k: int) -> tuple[list[SearchHit], str]:
+def merge(
+    per_kb: list[list[SearchHit]], mode: str, top_k: int, same_model: bool = True
+) -> tuple[list[SearchHit], str]:
     """合并各知识库的结果，返回（结果，分数类型）。
 
-    - 向量检索：所有库用同一个模型，余弦相似度可以直接比较，按分数合并。
     - 只检索一个库：保持 Milvus 给出的顺序和分数。
-    - 多个库的关键字或融合检索：各库的分数来自各自的词频统计，不能直接比较，
+    - 向量检索且各库用同一个向量模型：余弦相似度可以直接比较，按分数合并。
+    - 其余情况（关键字或融合检索；或向量检索但各库的向量模型不同）：分数不能直接比较，
       改为按各库内的名次合并——每个库的第 1 名同等重要，然后是各库的第 2 名，依此类推。
-      同名次之间按请求中知识库的先后顺序排列。
+      同名次之间按知识库的先后顺序排列。
     """
-    if mode == "vector":
+    if mode == "vector" and (same_model or len(per_kb) == 1):
         hits = sorted((h for hits in per_kb for h in hits), key=lambda h: h.score, reverse=True)
         return hits[:top_k], "cosine"
     if len(per_kb) == 1:

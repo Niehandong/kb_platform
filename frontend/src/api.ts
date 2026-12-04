@@ -91,14 +91,61 @@ export interface Kb {
   description: string;
   is_public: boolean;
   status: "active" | "rebuilding" | "deleting";
+  embedding_model_id: string | null;
   embedding_model: string;
+  embedding_dim: number;
+  embedding_provider: string | null;
+  model_problem: string | null;
   chunk_config: ChunkConfig;
   my_level: Level;
   document_count: number;
   rebuild_error: string | null;
-  needs_rebuild: boolean;
   created_at: string;
 }
+
+/** 建库或更换模型时可选的向量模型 */
+export interface SelectableModel {
+  id: string;
+  name: string;
+  dim: number;
+  provider_name: string;
+  is_default: boolean;
+}
+
+export interface EmbeddingModelInfo {
+  id: string;
+  provider_id: string;
+  name: string;
+  dim: number;
+  status: "available" | "offline";
+  enabled: boolean;
+  is_default: boolean;
+  checked_at: string | null;
+  kb_count: number;
+}
+
+export interface ModelProvider {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key_hint: string;
+  enabled: boolean;
+  last_checked_at: string | null;
+  last_check_error: string | null;
+  models: EmbeddingModelInfo[];
+  created_at: string;
+}
+
+export interface DetectResult {
+  total_models: number;
+  embedding_models: string[];
+  added: string[];
+  dim_changed: string[];
+  offline: string[];
+  provider: ModelProvider;
+}
+
+export const modelLabel = (m: SelectableModel) => `${m.name}（${m.dim} 维，${m.provider_name}）`;
 
 export type DocStatus = "parsing" | "pending_confirm" | "embedding" | "ready" | "failed";
 

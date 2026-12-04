@@ -9,11 +9,11 @@ from sqlalchemy import delete, func, select, update
 
 from app.common.clients import enqueue
 from app.common.db import SessionLocal
-from app.config import get_settings
 from app.ingest import storage, vector_store
 from app.ingest.chunking import ChunkConfig, ChunkingError, chunk_document
 from app.ingest.embedding import EmbeddingError, embed_texts
 from app.ingest.parsers import ParseError, parse_file
+from app.modelhub.service import spec_for
 from app.kb.models import (
     DOC_EMBEDDING,
     DOC_FAILED,
@@ -125,8 +125,9 @@ def _embed_document(doc_id: str) -> None:
         if not chunks:
             raise EmbeddingError("没有可入库的切片，请重新切分")
 
+        spec = spec_for(db, kb.embedding_model_id)
         vectors = embed_texts(
-            [vector_store.embedding_text(doc_name, c.meta.get("heading_path"), c.content) for c in chunks]
+            [vector_store.embedding_text(doc_name, c.meta.get("heading_path"), c.content) for c in chunks], spec
         )
         rows = [
             vector_store.build_row(
@@ -202,7 +203,6 @@ def rebuild_knowledge_base(kb_id: str) -> None:
     用于更换向量模型、调整集合结构，或 Milvus 数据损坏之后的恢复。只处理已入库的版本，
     正在准备中的新版本不受影响。
     """
-    settings = get_settings()
     with SessionLocal() as db:
         kb = db.get(KnowledgeBase, kb_id)
         if kb is None or kb.status != KB_REBUILDING:
@@ -217,8 +217,12 @@ def rebuild_knowledge_base(kb_id: str) -> None:
         rows = db.execute(active).all()
         chunk_ids = [chunk.id for chunk, _, _ in rows]
         try:
+            # 先确认模型能用，再删旧集合：模型不可用时不要把现有数据先删掉
+            spec = spec_for(db, kb.embedding_model_id)
+            if rows:
+                embed_texts([vector_store.embedding_text(rows[0][1], None, rows[0][0].content)], spec)
             vector_store.drop_collection(kb.collection_name)
-            vector_store.create_collection(kb.collection_name, settings.EMBEDDING_DIM)
+            vector_store.create_collection(kb.collection_name, kb.embedding_dim)
             batch = 256
             for start in range(0, len(rows), batch):
                 part = rows[start : start + batch]
@@ -226,7 +230,8 @@ def rebuild_knowledge_base(kb_id: str) -> None:
                     [
                         vector_store.embedding_text(name, c.meta.get("heading_path"), c.content)
                         for c, name, _ in part
-                    ]
+                    ],
+                    spec,
                 )
                 vector_store.insert_rows(
                     kb.collection_name,
@@ -257,8 +262,6 @@ def rebuild_knowledge_base(kb_id: str) -> None:
             return
         if chunk_ids:
             db.execute(update(Chunk).where(Chunk.id.in_(chunk_ids)).values(sync_status=SYNC_SYNCED))
-        kb.embedding_model = settings.EMBEDDING_MODEL
-        kb.embedding_dim = settings.EMBEDDING_DIM
         kb.rebuild_error = None
         kb.status = KB_ACTIVE
         db.commit()

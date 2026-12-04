@@ -78,12 +78,12 @@ export default function KbDetail() {
           }
         />
       )}
-      {kb.needs_rebuild && kb.status === "active" && (
+      {kb.model_problem && kb.status === "active" && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="平台更换过向量模型，这个知识库需要重建索引后才能做向量检索；关键字检索不受影响。"
+          message={`${kb.model_problem}。暂时不能入库和做向量检索，关键字检索不受影响；可以在「设置」里更换向量模型。`}
         />
       )}
       <Tabs

@@ -28,6 +28,7 @@ from app.kb.models import (
     DOC_PARSING,
     DOC_PENDING_CONFIRM,
     DOC_READY,
+    KB_REBUILDING,
     ORIGIN_MANUAL,
     STAGE_EMBED,
     Chunk,
@@ -105,7 +106,15 @@ def get_document(db: Session, account: Account, doc_id: str, required: str) -> t
         if exc.status == 404:
             raise AppError(404, "NOT_FOUND", "文档不存在") from exc
         raise
+    if required != LEVEL_READ:
+        require_writable(kb)
     return doc, kb
+
+
+def require_writable(kb: KnowledgeBase) -> None:
+    """重建索引期间不能做会写入向量库的操作，否则改动可能写进即将被删除的旧集合而丢失。"""
+    if kb.status == KB_REBUILDING:
+        raise AppError(409, "KB_REBUILDING", "知识库正在重建索引，完成后才能上传或修改文档")
 
 
 def require_status(doc: Document, allowed: tuple[str, ...], action: str) -> None:
@@ -226,6 +235,7 @@ async def upload_document(
     auto_confirm: Annotated[bool, Form(description="跳过人工确认，解析后直接入库")] = False,
 ) -> DocumentOut:
     kb, _ = get_kb(db, account, kb_id, LEVEL_EDIT)
+    require_writable(kb)
     config = _parse_chunk_config(chunk_config, kb.chunk_config)
     raw_tags = _parse_json_form(tags, "标签")
     tag_values = validate_tags(raw_tags) if raw_tags is not None else {}

@@ -1,4 +1,5 @@
 import {
+  ApiOutlined,
   AuditOutlined,
   DatabaseOutlined,
   KeyOutlined,
@@ -17,6 +18,7 @@ import KbDetail from "./pages/KbDetail";
 import KbList from "./pages/KbList";
 import Login from "./pages/Login";
 import Logs from "./pages/Logs";
+import Models from "./pages/Models";
 import MyKeys from "./pages/MyKeys";
 import RecallTest from "./pages/RecallTest";
 
@@ -36,6 +38,7 @@ function Shell() {
           { type: "divider" as const },
           { key: "/accounts", icon: <UserOutlined />, label: "账号" },
           { key: "/groups", icon: <TeamOutlined />, label: "分组" },
+          { key: "/models", icon: <ApiOutlined />, label: "模型" },
           { key: "/logs", icon: <AuditOutlined />, label: "日志" },
         ]
       : []),
@@ -122,6 +125,7 @@ export default function App() {
         <Route element={<AdminOnly />}>
           <Route path="/accounts" element={<Accounts />} />
           <Route path="/groups" element={<Groups />} />
+          <Route path="/models" element={<Models />} />
           <Route path="/logs" element={<Logs />} />
         </Route>
       </Route>

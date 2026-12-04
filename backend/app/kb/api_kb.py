@@ -22,10 +22,19 @@ from app.auth.permissions import effective_levels, require_kb_level
 from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
-from app.config import get_settings
 from app.ingest import tasks, vector_store
-from app.kb.models import KB_ACTIVE, KB_DELETING, KB_REBUILDING, Document, KnowledgeBase
-from app.kb.schemas import GrantIn, GrantOut, KbCreateIn, KbOut, KbUpdateIn
+from app.kb.models import (
+    DOC_EMBEDDING,
+    DOC_PARSING,
+    KB_ACTIVE,
+    KB_DELETING,
+    KB_REBUILDING,
+    Document,
+    KnowledgeBase,
+)
+from app.kb.schemas import GrantIn, GrantOut, KbCreateIn, KbOut, KbUpdateIn, SwitchModelIn
+from app.modelhub.models import EmbeddingModel, ModelProvider
+from app.modelhub.service import default_model, model_problem, selectable_models
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["知识库"])
@@ -40,22 +49,39 @@ def get_kb(db: Session, account: Account, kb_id: str, required: str) -> tuple[Kn
     return kb, level
 
 
-def _out(kb: KnowledgeBase, level: str, document_count: int) -> KbOut:
+def _out(db: Session, kb: KnowledgeBase, level: str, document_count: int) -> KbOut:
+    model = db.get(EmbeddingModel, kb.embedding_model_id) if kb.embedding_model_id else None
+    provider = db.get(ModelProvider, model.provider_id) if model else None
     return KbOut(
         id=kb.id,
         name=kb.name,
         description=kb.description,
         is_public=kb.is_public,
         status=kb.status,
+        embedding_model_id=kb.embedding_model_id,
         embedding_model=kb.embedding_model,
+        embedding_dim=kb.embedding_dim,
+        embedding_provider=provider.name if provider else None,
+        model_problem=model_problem(db, kb.embedding_model_id),
         chunk_config=kb.chunk_config,
         my_level=level,  # type: ignore[arg-type]
         document_count=document_count,
         rebuild_error=kb.rebuild_error,
-        needs_rebuild=kb.embedding_model != get_settings().EMBEDDING_MODEL
-        or kb.embedding_dim != get_settings().EMBEDDING_DIM,
         created_at=kb.created_at,
     )
+
+
+def _pick_model(db: Session, model_id: str | None) -> EmbeddingModel:
+    """建库或更换模型时选的模型：必须是当前可选的。"""
+    if model_id is None:
+        model = default_model(db)
+        if model is None:
+            raise AppError(409, "NO_EMBEDDING_MODEL", "平台还没有可用的向量模型，请平台管理员先添加模型连接")
+        return model
+    selectable = {m.id: m for m, _ in selectable_models(db)}
+    if model_id not in selectable:
+        raise AppError(400, "MODEL_UNAVAILABLE", "这个向量模型不存在、已停用或暂时不可用，请重新选择")
+    return selectable[model_id]
 
 
 def _document_count(db: Session, kb_id: str) -> int:
@@ -77,14 +103,14 @@ def list_kbs(account: CurrentAccount, db: Db) -> list[KbOut]:
             select(Document.kb_id, func.count()).where(Document.kb_id.in_(levels)).group_by(Document.kb_id)
         ).all()
     )
-    return [_out(kb, levels[kb.id], counts.get(kb.id, 0)) for kb in kbs]
+    return [_out(db, kb, levels[kb.id], counts.get(kb.id, 0)) for kb in kbs]
 
 
 @router.post("/knowledge-bases", response_model=KbOut, summary="创建知识库，创建者自动获得管理权限")
 def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
     if not (account.is_admin or account.can_create_kb):
         raise AppError(403, "FORBIDDEN", "你没有创建知识库的权限，请联系平台管理员开通")
-    settings = get_settings()
+    model = _pick_model(db, body.embedding_model_id)
     kb_id = new_id()
     kb = KnowledgeBase(
         id=kb_id,
@@ -92,8 +118,9 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         description=body.description.strip(),
         is_public=body.is_public,
         collection_name=vector_store.collection_name(kb_id),
-        embedding_model=settings.EMBEDDING_MODEL,
-        embedding_dim=settings.EMBEDDING_DIM,
+        embedding_model_id=model.id,
+        embedding_model=model.name,
+        embedding_dim=model.dim,
         chunk_config=body.chunk_config.model_dump(),
         status=KB_ACTIVE,
         created_by=account.id,
@@ -109,7 +136,9 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
             granted_by=account.id,
         )
     )
-    log_operation(db, account.id, "kb.create", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name})
+    log_operation(
+        db, account.id, "kb.create", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name, "model": model.name}
+    )
     try:
         vector_store.create_collection(kb.collection_name, kb.embedding_dim)
     except Exception as exc:
@@ -117,13 +146,13 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         logger.exception("创建 Milvus 集合失败")
         raise AppError(503, "VECTOR_STORE_UNAVAILABLE", "向量库暂时不可用，知识库未创建") from exc
     db.commit()
-    return _out(kb, LEVEL_MANAGE, 0)
+    return _out(db, kb, LEVEL_MANAGE, 0)
 
 
 @router.get("/knowledge-bases/{kb_id}", response_model=KbOut, summary="知识库详情")
 def get_kb_detail(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     kb, level = get_kb(db, account, kb_id, LEVEL_READ)
-    return _out(kb, level, _document_count(db, kb.id))
+    return _out(db, kb, level, _document_count(db, kb.id))
 
 
 @router.patch(
@@ -150,7 +179,7 @@ def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> 
             detail={"before": before, "after": changes},
         )
         db.commit()
-    return _out(kb, level, _document_count(db, kb.id))
+    return _out(db, kb, level, _document_count(db, kb.id))
 
 
 @router.delete("/knowledge-bases/{kb_id}", summary="删除知识库及其全部文档、切片和原始文件，不可恢复")
@@ -172,25 +201,67 @@ def delete_kb(kb_id: str, account: CurrentAccount, db: Db) -> dict:
     return {"deleted_documents": documents}
 
 
+def _start_rebuild(db: Session, kb: KnowledgeBase) -> None:
+    busy = db.scalar(
+        select(func.count())
+        .select_from(Document)
+        .where(Document.kb_id == kb.id, Document.status.in_((DOC_PARSING, DOC_EMBEDDING)))
+    )
+    if busy:
+        raise AppError(409, "DOCUMENTS_BUSY", f"有 {busy} 份文档正在解析或入库，请等它们处理完再操作")
+    kb.status = KB_REBUILDING
+    kb.rebuild_error = None
+
+
 @router.post(
     "/knowledge-bases/{kb_id}/rebuild",
     response_model=KbOut,
     summary="重建索引",
-    description="按数据库里的切片重新生成这个知识库在 Milvus 中的全部数据，并改用当前配置的向量模型。"
-    "重建期间这个知识库不能检索。上一次重建失败时可以再次发起。",
+    description="用这个知识库的向量模型，按数据库里的切片重新生成它在 Milvus 中的全部数据。"
+    "重建期间不能检索，也不能上传或修改文档。上一次重建失败时可以再次发起。",
 )
 def rebuild_kb(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     kb, level = get_kb(db, account, kb_id, LEVEL_MANAGE)
     if kb.status == KB_REBUILDING and kb.rebuild_error is None:
         raise AppError(409, "INVALID_STATUS", "正在重建索引，请等待完成")
-    kb.status = KB_REBUILDING
-    kb.rebuild_error = None
+    _start_rebuild(db, kb)
     log_operation(
         db, account.id, "kb.rebuild", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name}
     )
     db.commit()
     enqueue(tasks.rebuild_knowledge_base, kb.id, timeout=6 * 3600)
-    return _out(kb, level, _document_count(db, kb.id))
+    return _out(db, kb, level, _document_count(db, kb.id))
+
+
+@router.post(
+    "/knowledge-bases/{kb_id}/switch-model",
+    response_model=KbOut,
+    summary="更换向量模型并重建索引",
+    description="换成另一个向量模型，并立即用它重建索引。重建期间不能检索，也不能上传或修改文档；"
+    "重建失败时可以重试，也可以换回原来的模型。",
+)
+def switch_model(kb_id: str, body: SwitchModelIn, account: CurrentAccount, db: Db) -> KbOut:
+    kb, level = get_kb(db, account, kb_id, LEVEL_MANAGE)
+    if kb.status == KB_REBUILDING and kb.rebuild_error is None:
+        raise AppError(409, "INVALID_STATUS", "正在重建索引，请等待完成")
+    if body.embedding_model_id == kb.embedding_model_id and kb.status != KB_REBUILDING:
+        raise AppError(400, "INVALID_PARAM", "选择的就是现在使用的模型")
+    model = _pick_model(db, body.embedding_model_id)
+    _start_rebuild(db, kb)
+    before = kb.embedding_model
+    kb.embedding_model_id, kb.embedding_model, kb.embedding_dim = model.id, model.name, model.dim
+    log_operation(
+        db,
+        account.id,
+        "kb.switch_model",
+        "knowledge_base",
+        kb.id,
+        kb_id=kb.id,
+        detail={"name": kb.name, "before": before, "after": model.name},
+    )
+    db.commit()
+    enqueue(tasks.rebuild_knowledge_base, kb.id, timeout=6 * 3600)
+    return _out(db, kb, level, _document_count(db, kb.id))
 
 
 # ---------- 授权 ----------

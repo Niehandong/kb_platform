@@ -14,6 +14,8 @@ from app.common.errors import register_error_handlers
 from app.common.logging import setup_logging
 from app.config import get_settings
 from app.kb import api_chunks, api_documents, api_kb
+from app.modelhub import api as modelhub_api
+from app.modelhub.service import ensure_default_provider
 from app.retrieval import api as retrieval_api
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # 存储暂时不可用不阻止启动，健康检查会如实反映
         logger.warning("创建存储桶失败，稍后可通过健康检查确认：%s", exc)
     ensure_initial_admin()
+    ensure_default_provider()
     logger.info("接口进程已启动")
     yield
     logger.info("接口进程已停止")
@@ -51,6 +54,7 @@ app.include_router(api_kb.router, prefix="/api/v1")
 app.include_router(api_documents.router, prefix="/api/v1")
 app.include_router(api_chunks.router, prefix="/api/v1")
 app.include_router(audit_api.router, prefix="/api/v1")
+app.include_router(modelhub_api.router, prefix="/api/v1")
 app.include_router(retrieval_api.console_router, prefix="/api/v1")
 app.include_router(api_open.router, prefix="/open/v1")
 app.include_router(retrieval_api.open_router, prefix="/open/v1")

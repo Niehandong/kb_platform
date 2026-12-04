@@ -44,6 +44,12 @@ const ACTION_TEXT: Record<string, string> = {
   "kb.update": "修改知识库",
   "kb.delete": "删除知识库",
   "kb.rebuild": "重建索引",
+  "kb.switch_model": "更换向量模型",
+  "model.provider_create": "添加模型连接",
+  "model.provider_update": "修改模型连接",
+  "model.provider_detect": "检测模型列表",
+  "model.provider_delete": "删除模型连接",
+  "model.update": "修改向量模型",
   "kb.grant": "授权",
   "kb.revoke": "取消授权",
   "doc.upload": "上传文档",
@@ -66,6 +72,7 @@ const ACTION_GROUPS = [
   { value: "account", label: "账号" },
   { value: "group", label: "分组" },
   { value: "key", label: "密钥" },
+  { value: "model", label: "模型" },
 ];
 
 const MODE: Record<string, string> = { vector: "向量", keyword: "关键字", hybrid: "融合" };
@@ -187,6 +194,10 @@ const DETAIL_NAMES: Record<string, string> = {
   kb_count: "限定知识库数",
   rate_limit: "每分钟上限",
   expires_at: "过期时间",
+  base_url: "接口地址",
+  api_key: "密钥",
+  is_default: "设为默认",
+  model: "向量模型",
 };
 
 function describe(detail: Record<string, unknown>): string {

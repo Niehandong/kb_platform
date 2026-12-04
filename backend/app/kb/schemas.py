@@ -15,6 +15,10 @@ class KbCreateIn(BaseModel):
     description: str = Field(default="", max_length=2000)
     is_public: bool = False
     chunk_config: ChunkConfig = Field(default_factory=ChunkConfig, description="默认切分设置")
+    embedding_model_id: str | None = Field(
+        default=None,
+        description="这个知识库使用的向量模型，从 GET /embedding-models 中选；不传则用平台的默认模型",
+    )
 
 
 class KbUpdateIn(BaseModel):
@@ -30,13 +34,20 @@ class KbOut(BaseModel):
     description: str
     is_public: bool
     status: str
-    embedding_model: str
+    embedding_model_id: str | None
+    embedding_model: str = Field(description="向量模型名")
+    embedding_dim: int
+    embedding_provider: str | None = Field(description="向量模型所在的模型连接名称")
+    model_problem: str | None = Field(description="向量模型暂时不能调用的原因；能用时为空。不能用时无法入库和做向量检索")
     chunk_config: dict[str, Any]
     my_level: Level = Field(description="当前账号在这个知识库上的权限档位")
     document_count: int
     rebuild_error: str | None = Field(description="最近一次重建索引失败的原因")
-    needs_rebuild: bool = Field(description="建库时的向量模型与当前配置不一致，需要重建索引后才能检索")
     created_at: datetime
+
+
+class SwitchModelIn(BaseModel):
+    embedding_model_id: str = Field(min_length=1, max_length=32)
 
 
 class GrantIn(BaseModel):

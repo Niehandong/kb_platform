@@ -1,13 +1,15 @@
-import { Alert, App, Button, Checkbox, Divider, Form, Input, Space } from "antd";
+import { Alert, App, Button, Checkbox, Divider, Form, Input, Select, Space } from "antd";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { canManage, errorText, http, Kb } from "../../api";
+import { canManage, errorText, http, Kb, modelLabel, SelectableModel } from "../../api";
 import ChunkConfigFields from "../../components/ChunkConfigFields";
 
 export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () => void }) {
   const { message, modal } = App.useApp();
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
+  const [models, setModels] = useState<SelectableModel[] | null>(null);
+  const [target, setTarget] = useState<string | undefined>();
   const manage = canManage(kb.my_level);
 
   const save = async (values: Record<string, unknown>) => {
@@ -28,7 +30,7 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
   const rebuild = () =>
     modal.confirm({
       title: "重建索引？",
-      content: "按数据库里的切片重新生成这个知识库的检索数据，并改用当前配置的向量模型。重建期间这个知识库不能检索，文档多时需要几分钟。",
+      content: `用向量模型 ${kb.embedding_model} 按数据库里的切片重新生成这个知识库的检索数据。重建期间这个知识库不能检索，也不能上传或修改文档，文档多时需要几分钟。`,
       okText: "开始重建",
       onOk: async () => {
         try {
@@ -40,6 +42,36 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
         }
       },
     });
+
+  const loadModels = async () => {
+    try {
+      setModels((await http.get<SelectableModel[]>("/embedding-models")).data);
+    } catch (e) {
+      message.error(errorText(e));
+    }
+  };
+
+  const switchModel = () => {
+    const model = models?.find((m) => m.id === target);
+    if (!model) return;
+    modal.confirm({
+      title: `改用 ${model.name}？`,
+      content: `会立即用 ${model.name} 重新生成全部 ${kb.document_count} 份文档的向量。重建期间这个知识库不能检索，也不能上传或修改文档；重建失败可以重试，也可以换回原来的模型。`,
+      okText: "更换并重建",
+      onOk: async () => {
+        try {
+          await http.post(`/knowledge-bases/${kb.id}/switch-model`, { embedding_model_id: model.id });
+          message.success("已开始用新模型重建索引");
+          setTarget(undefined);
+          onChanged();
+        } catch (e) {
+          message.error(errorText(e));
+        }
+      },
+    });
+  };
+
+  const busy = kb.status === "rebuilding" && !kb.rebuild_error;
 
   const remove = () =>
     modal.confirm({
@@ -94,22 +126,41 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
           <Divider orientation="left" plain>
             检索数据
           </Divider>
-          {kb.needs_rebuild && (
+          {kb.model_problem && (
             <Alert
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message={`这个知识库入库时用的向量模型是 ${kb.embedding_model}，与平台当前配置不同。重建索引之后才能做向量检索。`}
+              message={`${kb.model_problem}。请更换向量模型，或请平台管理员处理模型连接。`}
             />
           )}
           {kb.rebuild_error && (
             <Alert type="error" showIcon style={{ marginBottom: 12 }} message={`上一次重建索引失败：${kb.rebuild_error}`} />
           )}
-          <Space direction="vertical">
-            <span className="muted">向量模型：{kb.embedding_model}</span>
-            <Button onClick={rebuild} disabled={kb.status === "rebuilding" && !kb.rebuild_error}>
-              {kb.status === "rebuilding" && !kb.rebuild_error ? "正在重建索引…" : "重建索引"}
+          <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <span className="muted">
+              向量模型：{kb.embedding_model}（{kb.embedding_dim} 维{kb.embedding_provider ? `，${kb.embedding_provider}` : ""}）
+            </span>
+            <Button onClick={rebuild} disabled={busy}>
+              {busy ? "正在重建索引…" : "重建索引"}
             </Button>
+            <Space.Compact style={{ width: "100%" }}>
+              <Select
+                style={{ flex: 1 }}
+                placeholder="选择另一个向量模型"
+                value={target}
+                onChange={setTarget}
+                onDropdownVisibleChange={(open) => open && models === null && void loadModels()}
+                loading={models === null}
+                disabled={busy}
+                options={(models ?? [])
+                  .filter((m) => m.id !== kb.embedding_model_id || kb.status === "rebuilding")
+                  .map((m) => ({ value: m.id, label: modelLabel(m) }))}
+              />
+              <Button onClick={switchModel} disabled={!target || busy}>
+                更换向量模型并重建
+              </Button>
+            </Space.Compact>
           </Space>
           <Divider orientation="left" plain>
             删除

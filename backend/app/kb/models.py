@@ -24,8 +24,13 @@ class KnowledgeBase(Base, TimestampMixin):
     collection_name: Mapped[str] = mapped_column(
         String(64), unique=True, comment="对应的 Milvus 集合名，格式 kb_<主键>"
     )
-    embedding_model: Mapped[str] = mapped_column(String(64), comment="建库时使用的向量模型名")
-    embedding_dim: Mapped[int] = mapped_column(Integer, comment="向量维度")
+    embedding_model_id: Mapped[str | None] = mapped_column(
+        ForeignKey("embedding_model.id"),
+        index=True,
+        comment="这个知识库使用的向量模型；入库、切片修改、检索都用它。更换后需重建索引",
+    )
+    embedding_model: Mapped[str] = mapped_column(String(128), comment="向量模型名（冗余保存，便于显示和排查）")
+    embedding_dim: Mapped[int] = mapped_column(Integer, comment="向量维度，与集合的向量字段一致")
     chunk_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, comment="默认切分设置：切分方式、分隔符、长度、重叠、标题层级"
     )

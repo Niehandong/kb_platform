@@ -3,3 +3,4 @@
 from app.audit import models as audit_models  # noqa: F401
 from app.auth import models as auth_models  # noqa: F401
 from app.kb import models as kb_models  # noqa: F401
+from app.modelhub import models as modelhub_models  # noqa: F401

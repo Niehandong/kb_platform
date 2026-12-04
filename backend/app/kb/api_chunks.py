@@ -20,6 +20,7 @@ from app.common.db import new_id
 from app.common.errors import AppError
 from app.ingest import vector_store
 from app.ingest.embedding import EmbeddingError, embed_query
+from app.modelhub.service import spec_for
 from app.kb.api_documents import chunk_out, get_document
 from app.kb.models import (
     DOC_PENDING_CONFIRM,
@@ -76,12 +77,13 @@ def _clean(content: str) -> str:
     return content
 
 
-def _vector(doc: Document, chunk_meta: dict[str, Any], content: str) -> list[float]:
+def _vector(db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str) -> list[float]:
     try:
-        return embed_query(vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content))
+        spec = spec_for(db, kb.embedding_model_id)
+        return embed_query(vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec)
     except EmbeddingError as exc:
         logger.warning("切片向量化失败：%s", exc)
-        raise AppError(503, "EMBEDDING_UNAVAILABLE", "向量模型服务暂时不可用，修改未保存") from exc
+        raise AppError(503, "EMBEDDING_UNAVAILABLE", f"向量模型暂时不能调用，修改未保存：{exc}") from exc
 
 
 def _milvus(action, db: Session) -> None:
@@ -146,7 +148,7 @@ def update_chunk(chunk_id: str, body: ChunkUpdateIn, account: CurrentAccount, db
     if scope == ACTIVE:
         if content_changed:
             # 正文变了要重新向量化，整行覆盖
-            row = _row(chunk, doc, _vector(doc, chunk.meta, chunk.content))
+            row = _row(chunk, doc, _vector(db, kb, doc, chunk.meta, chunk.content))
             _milvus(lambda: vector_store.upsert_rows(kb.collection_name, [row]), db)
         else:
             fields = [{"chunk_id": chunk.id, "enabled": chunk.enabled and doc.enabled}]
@@ -195,7 +197,7 @@ def create_chunk(doc_id: str, body: ChunkCreateIn, account: CurrentAccount, db: 
     doc.chunk_count = count + 1
 
     if scope == ACTIVE:
-        row = _row(chunk, doc, _vector(doc, chunk.meta, content))
+        row = _row(chunk, doc, _vector(db, kb, doc, chunk.meta, content))
 
         def write() -> None:
             vector_store.insert_rows(kb.collection_name, [row])
