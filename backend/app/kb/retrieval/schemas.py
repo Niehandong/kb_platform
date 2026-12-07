@@ -10,6 +10,7 @@ from app.kb.ingest.vector_store import search_tokens
 MAX_KBS = 20
 MAX_TOP_K = 50
 _ID = re.compile(r"^[0-9a-f]{32}$")
+_TRACE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 # 标签名会拼进 Milvus 的过滤表达式，不允许出现引号、反斜杠和方括号
 _TAG_KEY = re.compile(r'^[^"\\\[\]]{1,32}$')
 
@@ -54,6 +55,18 @@ class SearchIn(BaseModel):
         default=True,
         description="知识库设置了重排序模型时，先召回候选再用它重新排序；传 false 跳过重排序",
     )
+    trace_id: str | None = Field(
+        default=None,
+        description="调用方自己的追踪号（如对话 ID），1 到 128 个字符，只允许字母、数字和 _ . : -；"
+        "平台原样保存在检索记录里，可按它搜索",
+    )
+
+    @field_validator("trace_id")
+    @classmethod
+    def _check_trace_id(cls, value: str | None) -> str | None:
+        if value is not None and not _TRACE_ID.match(value):
+            raise ValueError("trace_id 为 1 到 128 个字符，只允许字母、数字和 _ . : -")
+        return value
 
     @field_validator("query")
     @classmethod
@@ -88,6 +101,7 @@ class SkippedKb(BaseModel):
 
 
 class SearchOut(BaseModel):
+    retrieval_id: str = Field(default="", description="这次检索的记录编号，可在管理界面查看检索过程")
     mode: str
     score_type: Literal["cosine", "bm25", "rrf", "rerank"] = Field(
         description="score 的含义：cosine 余弦相似度；bm25 关键字相关度；rrf 按名次融合的分数；"

@@ -336,6 +336,8 @@ kb_platform/
 
 保留 30 天，由 worker 每天清理。被拒绝和出错的请求也会记录。
 
+> 2026-12-07 修订：改为永久保存、按月分区，新增 `trace_id`、`detail_status`、`failed_stage`，并新增过程详情表 `retrieval_log_detail` 和切片摘要表 `retrieval_log_hit`，见第 17 章。
+
 ---
 
 ## 6. Milvus 数据结构
@@ -605,7 +607,7 @@ kb_platform/
 3. `vector` 和 `hybrid` 模式下，调用 `bge-m3` 把查询文本转成向量。
 4. 并行查询各知识库的集合，过滤条件始终包含 `enabled == true`。
 5. 合并各库的结果，截取前 `top_k` 条返回。
-6. 写一条检索记录。
+6. 写一条检索记录。（2026-12-07 起同时写入过程详情，响应带 `retrieval_id`，请求可带 `trace_id`，见第 17 章。）
 
 **各模式的打分与跨库合并规则**
 
@@ -674,7 +676,7 @@ kb_platform/
 | `SECRET_KEY` | 登录凭证的签名密钥，首次启动自动生成 |
 | `TOKEN_EXPIRE_HOURS` | 登录有效期，默认 12 |
 | `UPLOAD_MAX_SIZE_MB` | 单文件上限，默认 50 |
-| `RETRIEVAL_LOG_KEEP_DAYS` | 检索记录保留天数，默认 30 |
+| `RETRIEVAL_LOG_KEEP_DAYS` | 检索记录保留天数。2026-12-07 起默认为空，表示永久保存；有值时按整月删除过期分区（17.3.4 节） |
 
 更换向量模型后，已有知识库记录的模型名与当前配置不一致，界面会提示这些库需要重建索引后才能检索。
 
@@ -720,7 +722,7 @@ MinIO 官方的 `minio/minio` 镜像已从 Docker Hub 和 quay.io 下架，无�
 |---|---|---|
 | 运行日志 | `logs/app.log`，每进程一个 | 请求、错误、任务执行情况。不记录密钥明文和密码 |
 | 操作日志 | PG `operation_log` | 谁在何时对哪个对象做了什么 |
-| 检索记录 | PG `retrieval_log` | 每次检索的调用者、知识库、查询文本、耗时、条数；保留 30 天 |
+| 检索记录 | PG `retrieval_log`、`retrieval_log_detail`、`retrieval_log_hit` | 每次检索的调用者、知识库、查询文本、耗时、条数，以及检索过程详情；永久保存，按月分区（第 17 章） |
 
 ---
 
@@ -735,9 +737,11 @@ React + Vite + TypeScript + Ant Design，源码在 `frontend/`。
 | 知识库详情 · 文档 | 文档列表、上传（可多选）、停用、替换、重试、删除；处理中自动刷新 | 只读可看，编辑可操作 |
 | 知识库详情 · 授权 | 授权给分组或账号、改档位、取消 | 管理 |
 | 知识库详情 · 设置 | 名称、描述、是否公开、默认切分设置、重建索引、删除知识库 | 编辑可改切分设置，其余需要管理 |
-| 知识库详情 · 操作日志、检索记录 | 本知识库的日志 | 管理 |
+| 知识库详情 · 操作日志、检索记录 | 本知识库的日志；检索记录可以点开看检索过程（第 17 章） | 管理 |
 | 文档 | 切片列表；待确认时预览并确认入库；修改、停用、新增、删除切片；重新切分；用新文件替换；放弃新版本 | 只读可看，编辑可操作 |
-| 召回测试 | 选一个或多个知识库，输入问题，选检索方式和条数，查看返回的切片与分数 | 所有人，只能选有权限的库 |
+| 召回测试 | 选一个或多个知识库，输入问题，选检索方式和条数，查看返回的切片与分数；可以跳转到本次的检索过程 | 所有人，只能选有权限的库 |
+| 我的检索记录 | 自己发起的检索及其过程（第 17 章） | 所有人 |
+| 检索记录详情 | 一次检索的完整过程，路由 `/retrievals/:id`（第 17 章） | 管理员、相关知识库的管理员、发起人 |
 | 我的密钥 | 创建（明文只显示一次）、吊销 | 所有人 |
 | 账号 | 创建、批量导入、重置密码、停用、设为管理员、开通建库权限、管理服务账号的密钥 | 平台管理员 |
 | 分组 | 创建、修改、删除、管理成员 | 平台管理员 |
@@ -950,3 +954,347 @@ frontend/src/
   - 候选全部来自同一个 rerank 模型的知识库：按 rerank 分数排序，`score_type = rerank`。
   - 来自使用不同 rerank 模型（或没有设置）的知识库：各组分别排序后按名次融合，`score_type = rrf`（与不同向量模型的处理一致）。
   - rerank 调用失败时不让检索失败：返回未重排序的结果，`reranked = false`，并在 `warnings` 中说明。
+
+
+## 17. 检索过程记录（2026-12-07 确定）
+
+### 17.1 目标
+
+知识库主要供模型使用（如诊断助手 jieshifu）。模型答错时，要能回到平台，看清当时那一次检索的完整过程：每个集合的关键字一路、向量一路各召回了什么，粗排（RRF 融合）后的顺序，精排（重排序）前后名次如何变化，最终返回了什么，以及当时的检索条件。
+
+原先的 `retrieval_log`（5.9 节）只记调用者、查询文本、条数、耗时等汇总信息，中间结果检索完就丢弃，事后无法排查。本章在不改变调用方用法的前提下补上过程记录。
+
+**分工**：召回接口和召回测试只返回汇总结果（即现有的 `results`），另外加一个 `retrieval_id`；过程细节只在管理界面的检索记录详情里看。
+
+### 17.2 决定
+
+| # | 决定 |
+|---|---|
+| 1 | 保存**当时的快照**，不做事后重放。切片只存摘要（内容前 200 字），文档以后被修改、替换、删除，详情里看到的仍是当时的样子 |
+| 2 | **每一次**检索都记录过程，召回测试和密钥调用都一样，没有开关 |
+| 3 | 详情分两层：最终结果；按集合展开的各路召回。查看人对某个集合**当前**没有读取权限时，该集合整块隐藏，只提示"本次还查询了 N 个你无权查看的知识库"；最终结果、粗排、精排列表中属于这些集合的条目只显示名次和分数 |
+| 4 | 粗排、精排分开显示。精排的候选**全部记录**（最多 100 条），记精排前后的名次和分数。同一切片的摘要在一条记录里只存一份 |
+| 5 | 响应新增 `retrieval_id`；请求新增可选的 `trace_id`（调用方自己的追踪号，如对话 ID），平台原样保存，可按它搜索 |
+| 6 | 在检索请求内**同步写入** PostgreSQL，不走 Redis 或 RQ。汇总和详情在同一个事务里，详情用保存点（savepoint）单独回滚：详情写失败时汇总照样保存，并标记"详情缺失"。上线前实测写入耗时（17.10 节） |
+| 7 | 详情里记录当时的全部检索条件：分词结果、各库向量模型及查询向量是否命中缓存、重排序模型、过滤条件和 Milvus 过滤表达式、各路召回数量、被跳过的知识库及原因、阈值过滤掉的条数、各步骤耗时 |
+| 8 | **永久保存**。汇总表、详情表、切片摘要表都按月分区。去掉每天删除检索记录的维护任务；`RETRIEVAL_LOG_KEEP_DAYS` 留空表示永久（新的默认值） |
+| 9 | 删除文档或知识库时可以选"彻底清除"：把检索记录里属于它的切片摘要和文档名一起清掉。只有知识库管理员能选，写操作日志。不选时摘要保留，详情里标注"文档已删除" |
+| 10 | 入口：知识库检索记录、全平台检索记录、"我的检索记录"、按 `retrieval_id` 打开（有固定链接）、按 `trace_id` 搜索、召回测试结果旁的"查看检索过程"、按文档或切片反查 |
+| 11 | 能看详情的人：平台管理员；对本次检索的任一知识库有"管理"权限的人；发起人本人（用自己的账号或自己名下的密钥发起的检索） |
+| 12 | 检索失败（被拒绝、向量化失败、Milvus 不可用等）也写详情：已完成的步骤照常记录，并标出失败在哪一步 |
+| 13 | 功能上线前的旧记录不补录，详情页显示"该记录产生于功能上线之前，没有保存检索过程" |
+| 14 | 查询文本照常永久保存，由第 11 条控制谁能看，平台不做脱敏；需要脱敏的由调用方在检索前处理 |
+
+### 17.3 数据表
+
+三张表都是 PostgreSQL 的声明式分区表，按 `created_at` 每月一个分区（`PARTITION BY RANGE (created_at)`）。分区表的主键和唯一约束必须包含分区键，所以主键里都带 `created_at`。
+
+#### 17.3.1 `retrieval_log`（改造）
+
+在原有字段（5.9 节）基础上：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 即对外的 `retrieval_id`。由检索开始时生成（`new_id()`），不再在写入时生成 |
+| `created_at` | 改为由应用在**检索开始时**赋值，不用数据库的 `now()`，保证汇总、详情、摘要三张表落在同一个月的分区，且时间是检索发起的时刻 |
+| `trace_id` | 新增，可空，最长 128 字，调用方的追踪号 |
+| `detail_status` | 新增：`saved` 详情已保存；`missing` 详情写入失败；`none` 功能上线前的旧记录 |
+| `failed_stage` | 新增，可空。失败时停在哪一步：`resolve`（权限与知识库判定）、`embedding`（查询向量化）、`vector_store`（Milvus 检索）、`internal`（其他） |
+
+主键改为 `(id, created_at)`。索引：
+
+- `(created_at)`、`(account_id, created_at)`：保留原有用途。
+- `(id)`：按 `retrieval_id` 打开时用（分区表上的普通索引，每个分区各一份）。
+- `(trace_id, created_at)`，部分索引 `WHERE trace_id IS NOT NULL`。
+- `kb_ids` 上的 GIN 索引：列表按知识库筛选时用（现有的 `kb_ids @> [...]` 查询原先没有索引）。
+
+#### 17.3.2 `retrieval_log_detail`（新增）
+
+每次检索一行。
+
+| 字段 | 说明 |
+|---|---|
+| `retrieval_id`、`created_at` | 与 `retrieval_log` 相同；主键 `(retrieval_id, created_at)` |
+| `conditions` | jsonb，当时的检索条件，结构见 17.4.1 |
+| `stages` | jsonb，各步骤的名次和分数，结构见 17.4.2。列表里只放 `chunk_id`、名次、分数，切片内容放在下一张表 |
+| `error` | jsonb，可空。失败时的 `{"stage", "code", "message"}` |
+
+#### 17.3.3 `retrieval_log_hit`（新增）
+
+本次检索涉及的每个**不同的**切片一行（去重），出现在任何一步的都算。
+
+| 字段 | 说明 |
+|---|---|
+| `retrieval_id`、`created_at` | 主键 `(retrieval_id, chunk_id, created_at)` |
+| `chunk_id`、`kb_id`、`doc_id`、`seq` | 当时的切片信息 |
+| `doc_name` | 当时的文档名；彻底清除后为空 |
+| `snippet` | 切片内容前 200 字（常量 `SNIPPET_CHARS = 200`）；彻底清除后为空 |
+| `final_rank` | 在最终返回结果中的名次，从 1 开始；没有返回则为空。按文档反查"进了候选但没返回"时用 |
+| `purged_at` | 彻底清除的时间，可空 |
+
+索引：`(doc_id, created_at)`、`(chunk_id, created_at)`、`(kb_id, created_at)`。用于按文档或切片反查，以及彻底清除时按 `doc_id` / `kb_id` 更新。
+
+#### 17.3.4 分区的建立与维护
+
+- 迁移时建好：从现有数据最早的月份到当前月之后 3 个月的分区，外加一个 `DEFAULT` 分区兜底（三张表都建），保证任何情况下插入都不会因为没有分区而失败。
+- 每日维护任务（现在的 `daily()`，原本只做 `purge_retrieval_logs`）改为：确保当前月和之后 2 个月的分区存在，不存在就建。
+- `DEFAULT` 分区里出现数据，说明预建分区没有跟上。PostgreSQL 不允许新建的分区与 `DEFAULT` 分区中已有数据的时间范围重叠，处理顺序是：在一个事务里把这些行从 `DEFAULT` 分区移到临时表，建好对应月份的分区，再把行插回去。步骤写进运维说明；巡检对这种情况报警（17.9 节）。
+- `RETRIEVAL_LOG_KEEP_DAYS` 有值时：卸下并删除**整个月份都早于**保留期限的分区（三张表同步处理），不再逐行删除。留空（默认）则什么都不删。
+
+#### 17.3.5 数据迁移
+
+新迁移放在 `20261204_1700_provider_model_rerank.py` 之后：
+
+1. 原表改名为 `retrieval_log_old`。
+2. 建三张分区表、分区和索引。分区表用原生 SQL 建（`op.execute`）；模型里用 `postgresql_partition_by` 标注，避免 autogenerate 误判。
+3. `INSERT INTO retrieval_log SELECT ...` 搬入旧数据，`detail_status = 'none'`，`trace_id`、`failed_stage` 为空。
+4. 删除 `retrieval_log_old`。
+
+降级：建回普通表，搬回汇总字段，丢弃新增字段和详情、摘要两张表。
+
+### 17.4 详情的 JSON 结构
+
+`chunk_id` 指向同一检索在 `retrieval_log_hit` 中的那一行。名次都从 1 开始。分数原样保存，含义随 `score_type` 变化（见 8.2.1 节）。
+
+#### 17.4.1 `conditions`
+
+```json
+{
+  "request": {"query": "…", "kb_ids": null, "mode": "hybrid", "top_k": 10,
+              "score_threshold": null, "filter": {"doc_ids": null, "tags": {"产品线": "划线机"}},
+              "rerank": true, "trace_id": "conv-123"},
+  "keyword_tokens": ["M8", "20W", "平均功率"],
+  "milvus_filter": "enabled == true and metadata[\"tags\"][\"产品线\"] == \"划线机\"",
+  "collections": [
+    {"kb_id": "…", "kb_name": "M8 说明书库", "collection_name": "kb_…",
+     "embedding_model": {"id": "…", "name": "bge-m3", "dim": 1024},
+     "vector_cache_hit": true,
+     "rerank_model": {"id": "…", "name": "bge-reranker-v2-m3"},
+     "limit": 30}
+  ],
+  "skipped": [{"kb_id": "…", "kb_name": "…", "reason": "正在重建索引，暂时不能检索"}],
+  "rerank_pool_size": 30,
+  "timings_ms": {"resolve": 4, "embedding": 88, "vector_store": 21, "merge": 1, "rerank": 140, "total": 256}
+}
+```
+
+- `request`：请求原样（校验后的值）。
+- `keyword_tokens`：`search_tokens(query)` 的结果。所有模式都记，方便对比。
+- `collections[].vector_cache_hit`：查询向量是否取自 Redis 缓存（`query_vector` 需要把这个信息一并返回）。`keyword` 模式下为 `null`。
+- `collections[].limit`：本次发给 Milvus 的 `limit`（见 `_search_one`）。
+- `rerank_pool_size`：要重排序时取的候选数（`rerank_pool_size(top_k)`）；不重排序时等于 `top_k`。
+- 失败的请求只填已经确定的部分，例如在权限判定这一步被拒绝时，只有 `request` 和 `keyword_tokens`。
+
+#### 17.4.2 `stages`
+
+```json
+{
+  "collections": [
+    {"kb_id": "…",
+     "dense":  [{"chunk_id": "…", "rank": 1, "score": 0.83}],
+     "sparse": [{"chunk_id": "…", "rank": 1, "score": 12.7}],
+     "threshold_dropped": 0}
+  ],
+  "fusion": {"score_type": "rrf",
+             "list": [{"chunk_id": "…", "rank": 1, "score": 0.0325}]},
+  "rerank": {"executed": true,
+             "skipped_reason": null,
+             "error": null,
+             "groups": [{"rerank_model_id": "…", "candidates": 30}],
+             "score_type": "rerank",
+             "list": [{"chunk_id": "…", "before_rank": 5, "after_rank": 1, "score": 0.91}]},
+  "final": {"score_type": "rerank", "reranked": true,
+            "list": [{"chunk_id": "…", "rank": 1, "score": 0.91}]},
+  "warnings": []
+}
+```
+
+- `collections[].dense` / `sparse`：每个集合在 Milvus 返回的原始列表。`dense` 是余弦分数，`sparse` 是**未归一化**的 BM25 分数。本次模式不用的一路为空数组。
+- `collections[].threshold_dropped`：`vector` 模式下被 `score_threshold` 过滤掉的条数。
+- `fusion.list`：`merge()` 的输出，也就是粗排后、截断前的全部候选（要重排序时最多 `rerank_pool_size` 条，否则最多 `top_k` 条）。
+- `rerank.list`：**全部候选**，`before_rank` 是在 `fusion.list` 中的名次，`after_rank` 是精排后的名次。没有执行精排时，`executed = false`，`skipped_reason` 写明原因：`请求关闭重排序`（`rerank=false`）、`知识库未配置重排序模型`、`没有候选`。调用失败时 `executed = false`，`error` 写错误信息。
+- 有多个重排序模型分组时，`groups` 列出每组，`score_type = rrf`，`score` 是融合后的分数。没有设置模型的那组，组内保持原顺序（与 `rerank_hits` 一致）。
+- `final.list`：返回给调用方的结果，与响应里的 `results` 一一对应。
+
+### 17.5 写入流程
+
+改动集中在 `app/kb/retrieval/service.py`。
+
+1. `search()` 一开始生成 `retrieval_id = new_id()` 和 `created_at = 当前时间`，并建一个收集器（如 `RetrievalTrace`），沿调用链传给 `_resolve_kbs`、`_search`、`_search_one`、`merge`、`rerank_hits`。各步骤把自己的结果和耗时填进去，不改变原有的返回值和排序逻辑。
+2. 需要配合改的地方：
+   - `query_vector()` 返回是否命中缓存。
+   - `_search_one()` 记录 `limit`、两路原始列表和耗时。
+   - `merge()` 之后记录完整的候选列表，记录发生在截断之前。
+   - `rerank_hits()` 记录每条候选精排前后的名次。
+   - 发生异常时记录 `failed_stage`。
+3. `finally` 中的 `_write_log` 改为一次写入，使用独立会话，与现在相同：
+   - 插入 `retrieval_log`，`detail_status = 'saved'`。
+   - 开保存点，插入 `retrieval_log_detail`，以及 `retrieval_log_hit` 的多行（批量插入）。
+   - 保存点内出错：回滚到保存点，把汇总的 `detail_status` 改为 `missing`，并用 `logger.exception` 记录。
+   - 提交。
+4. 整个写入失败（例如数据库不可用）时，与现在一样**不影响检索结果**，只记运行日志。这种情况下权限判定通常也已经失败（权限数据在同一个数据库里）。
+5. 响应 `SearchOut` 增加 `retrieval_id`。检索失败时，错误响应的 `detail` 里也带上 `retrieval_id`，方便调用方记下来排查。
+6. 摘要截取：`content[:SNIPPET_CHARS]`。
+
+### 17.6 接口变更
+
+#### 17.6.1 召回接口与召回测试
+
+- 请求新增 `trace_id`：可选，1 到 128 个字符，只允许字母、数字和 `_ . : -`，不符合时返回 400 `INVALID_PARAM`。
+- 响应新增 `retrieval_id`。
+- `/open/v1/retrieval/search` 和 `/api/v1/recall-test` 都适用。其他参数和返回不变，老的调用方不受影响。
+
+#### 17.6.2 检索记录列表 `GET /api/v1/logs/retrievals`（扩展）
+
+新增参数：
+
+| 参数 | 说明 |
+|---|---|
+| `retrieval_id` | 精确查找 |
+| `trace_id` | 精确匹配 |
+| `mine` | `true` 时只看自己发起的，不要求 `kb_id` 和管理权限 |
+| `doc_id`、`chunk_id` | 反查：涉及这个文档或切片的检索（关联 `retrieval_log_hit`） |
+| `hit_outcome` | 与 `doc_id` / `chunk_id` 一起用：`returned` 出现在最终结果中；`not_returned` 进了某一步但没返回；不传则全部 |
+
+返回的每条增加 `trace_id`、`detail_status`、`failed_stage`，以及 `api_key_name`（密钥名称，便于识别是哪个应用）。
+
+权限：
+
+- `mine=true`：所有人可用。
+- 按 `doc_id` / `chunk_id` 反查：需要对该文档所在知识库有"管理"权限。
+- 其他情况沿用 `check_scope`。
+
+#### 17.6.3 检索记录详情 `GET /api/v1/logs/retrievals/{retrieval_id}`（新增）
+
+**能否打开**：平台管理员；或 `account_id` 是自己；或 `api_key_id` 属于自己名下的密钥；或对 `kb_ids` 中任一知识库有"管理"权限。都不满足时返回 404，不返回 403，避免泄露记录是否存在。
+
+**查询方式**：先按 `id` 查汇总，拿到 `created_at`；再带上 `created_at` 查详情和摘要，让分区裁剪生效。
+
+**返回内容**：
+
+- 汇总字段，包括 `trace_id`、密钥名称、`detail_status`、`failed_stage`。
+- `conditions`、`stages`、`error`。
+- `chunks`：本次涉及的切片，按 `chunk_id` 索引。每个切片包含 `kb_id`、`kb_name`、`doc_id`、`doc_name`、`seq`、`snippet`、`final_rank`，以及**当前状态** `current`：
+  - `exists`：切片现在还在。界面可以链接到切片。
+  - `chunk_gone`：文档还在，但这个切片已不存在（文档被替换或重新切分过）。
+  - `doc_deleted`：文档已删除。
+  - `purged`：已彻底清除，`snippet` 和 `doc_name` 为空。
+- `hidden_kb_count`：查看人无权查看的知识库个数。
+
+**按权限隐藏**（服务端处理，不交给前端）：
+
+- 先算出查看人**当前**对 `kb_ids` 中各库的读取权限。平台管理员视为全部可读。
+- 无权查看的库：
+  - `conditions.collections`、`stages.collections` 中该库的块整块去掉。
+  - `conditions.skipped` 中该库的条目也去掉。
+- `fusion`、`rerank`、`final` 列表中属于无权库的条目只保留名次和分数，`chunk_id` 换成 `null`，并加上 `"hidden": true`。
+- `chunks` 中不返回这些切片。
+- `request.kb_ids` 中无权库的 ID 去掉，只体现在 `hidden_kb_count` 里。
+
+#### 17.6.4 删除时的彻底清除
+
+- `DELETE /api/v1/documents/{doc_id}?purge_retrieval=true`：
+  - 普通删除仍然只需要"编辑"权限；带 `purge_retrieval=true` 时要求"管理"权限，否则返回 403。
+  - 在删除文档的同一个事务里执行：
+    ```sql
+    UPDATE retrieval_log_hit SET snippet = NULL, doc_name = NULL, purged_at = now() WHERE doc_id = :doc_id
+    ```
+  - 写操作日志 `doc.purge_retrieval`，`detail` 中记录文档名和清除的行数。
+- `DELETE /api/v1/knowledge-bases/{kb_id}?purge_retrieval=true`：
+  - 删除知识库本来就需要"管理"权限。
+  - 清除放在后台的 `delete_knowledge_base` 任务里，按 `kb_id` 执行，因为行数可能很多。
+  - 写操作日志 `kb.purge_retrieval`。
+- 操作日志的中文名加到前端的 `labels.ts`。
+- 不清除时什么都不做，详情页根据 `current = doc_deleted` 显示"文档已删除"。
+
+### 17.7 界面
+
+| 位置 | 改动 |
+|---|---|
+| 知识库详情 · 检索记录 | 增加 `trace_id`、密钥名称、详情状态三列；顶部增加搜索框，可以按 `retrieval_id` 或 `trace_id` 查找；每一行可以点开详情 |
+| 日志（平台管理员）· 检索记录 | 同上 |
+| 我的检索记录（新菜单，所有人可见） | 自己发起的检索，即 `mine=true`；同样可以点开详情 |
+| 召回测试 | 结果保持不变，上方显示 `retrieval_id`，旁边加"查看检索过程"链接 |
+| 文档页 | 增加"检索命中情况"：列出涉及本文档的检索，可以按"已返回 / 进了候选但没返回"筛选；切片列表的每一行也可以进入按切片反查。需要"管理"权限 |
+| 检索记录详情（新页面） | 路由 `/retrievals/:id`，有固定链接，可以直接发给同事。布局见下 |
+
+**详情页布局**（从上到下）：
+
+1. **汇总**：时间、发起人、密钥名称、`trace_id`、查询文本、检索方式、`top_k`、状态、错误码、总耗时、详情状态。
+   - `detail_status = missing` 时，显示"本次检索的过程详情保存失败"。
+   - `detail_status = none` 时，显示"该记录产生于功能上线之前，没有保存检索过程"，下面的部分不再显示。
+2. **检索条件**：分词结果、过滤条件和 Milvus 表达式、各库的向量模型和缓存命中、重排序模型、召回数量、被跳过的库、各步骤耗时（可以用条形图显示）。
+3. **最终结果**：名次、分数、知识库、文档名、摘要、切片当前状态。
+4. **精排**：显示每条候选的精排前名次 → 精排后名次，以及分数。精排前在 `top_k` 内、精排后掉出去的条目要醒目标出；反过来，从 `top_k` 外被提进来的也要标出。未执行或执行失败时，显示原因。
+5. **粗排**：融合后的候选列表。
+6. **按集合展开**：每个集合一个标签页，里面分"关键字一路"和"向量一路"两列，显示名次、分数和摘要。无权查看的集合不显示，只在顶部提示"本次还查询了 N 个你无权查看的知识库"。
+7. **追踪切片**：在任何一个列表里点击某个切片，其他所有列表都高亮这个切片，并在顶部汇总它在各步骤的名次，例如"关键字 3 → 向量 未召回 → 粗排 6 → 精排 14（未返回）"。这是排查最常用的操作。
+8. **隐藏条目**：无权查看的条目显示为灰色的"无权查看"，只有名次和分数。
+
+### 17.8 配置
+
+| 配置 | 改动 |
+|---|---|
+| `RETRIEVAL_LOG_KEEP_DAYS` | 默认值改为空，表示永久保存；有值时按整月删除过期分区（17.3.4 节） |
+
+### 17.9 巡检与运行状态
+
+在知识库模块的运行状态回调中（`app/kb/hooks.py`，与"重建失败的知识库"等项并列）增加三项：
+
+- **下月分区不存在**：报警。说明每日维护没有正常执行。
+- **`DEFAULT` 分区中有数据**：报警。
+- **最近 24 小时 `detail_status = missing` 的条数**：大于 0 时报警，同时到运行日志中查看原因。
+
+### 17.10 写入耗时的实测（上线前必须做）
+
+1. 在 `_write_log` 里记录写入耗时，打到运行日志（debug 级别），不写入检索记录。
+2. 用题库，或者至少 200 个真实问题，分别在改动前和改动后跑 `hybrid` 模式，覆盖 `rerank=true` 和 `rerank=false` 两种情况，统计接口总耗时的 p50 和 p95，以及写入本身的 p50 和 p95。
+3. 结果补到本节，格式参考 8.2.1 节最后的"实测耗时"。
+4. 判断标准：写入的 p95 不超过 20 毫秒（实测后放宽为 60 毫秒，见本节最后），就保持同步写。超过了就回到设计讨论，可选方案是 RQ 队列加兜底：投递失败时退回同步写，Redis 开启 AOF，队列与缓存分开，加积压报警。**不要直接改成后台线程写**，因为线程写在进程重启时会丢记录，已经否决过。
+
+实测耗时（样本验证库，`hybrid`、`top_k = 10`，296 个问题 = 226 条 FAQ + 70 条评测题，部署在 8200 的容器里，2026-12-07）：
+
+| 情况 | 接口总耗时 p50 / p95：改动前 | 接口总耗时 p50 / p95：改动后 | 写入 p50 / p95 |
+|---|---|---|---|
+| `rerank=false` | 44 / 53 毫秒 | 53 / 73 毫秒 | 9.8 / 30.4 毫秒 |
+| `rerank=true` | 421 / 1450 毫秒 | 418 / 1468 毫秒 | 16.0 / 57.3 毫秒 |
+
+- 写入的大头是切片摘要（每次 30~100 行）。最初用 ORM 批量插入，写入 p50 / p95 为 17.4 / 30.1 毫秒；改为三张表都用 Core 语句、切片摘要用 `COPY` 后，在同一环境下交替对比，p50 约快 40%，p95 约少 10 毫秒。关闭 `synchronous_commit` 和去掉连接预检各自只省 1 毫秒左右，没有采用。
+- 剩下的长尾来自测试机器的争用（多人共用、还有其他项目的容器）：慢写入均匀分布在各分钟，期间没有检查点，只写 40 行以内的小写入 p95 也有 30~50 毫秒；同一份写入重放两轮，整体相差将近一倍。
+- **结论（2026-12-07 确定）**：标准放宽为写入 p95 不超过 60 毫秒，保持同步写。写入只在毫秒级，用户感觉不出来；不重排序时总耗时多约 9 毫秒，重排序时看不出差别。正式环境如果写入 p95 超过 60 毫秒，再回到上面的 RQ 队列方案。
+
+### 17.11 测试
+
+后端需要新增或修改的测试：
+
+- `hybrid` 加重排序时，`stages` 中的名次与实际返回结果一致：`final.list` 与 `results` 一一对应；`rerank.list` 的 `before_rank` 与 `fusion.list` 一致。
+- `vector` 模式加 `score_threshold`：`threshold_dropped` 正确。
+- `keyword` 模式：`dense` 为空，`vector_cache_hit` 为 `null`。
+- 多个向量模型、多个重排序模型的分组情况。
+- 重排序失败时：`rerank.executed = false`，`error` 有值，结果是粗排结果，`reranked = false`。
+- 检索失败（403、向量化 503、Milvus 503）时：汇总和详情都写入，`failed_stage` 正确，错误响应里带 `retrieval_id`。
+- 详情写入失败时（可以模拟插入 `retrieval_log_hit` 抛出异常）：汇总保存成功，`detail_status = missing`，检索结果正常返回。
+- 摘要去重：同一个切片在多步中出现，`retrieval_log_hit` 里只有一行。
+- `trace_id` 校验，以及按它搜索。
+- 详情权限：
+  - 管理员、知识库管理员、发起人（账号本人或自己名下的密钥）可以打开，其他人返回 404。
+  - 跨库检索时，无权查看的集合被隐藏，列表中的条目为 `hidden`，`hidden_kb_count` 正确。
+  - 权限收回后再打开，内容随之隐藏。
+- 彻底清除：只有管理员可以带 `purge_retrieval=true`；清除后 `snippet` 和 `doc_name` 为空、`current = purged`；写入了操作日志。
+- 切片当前状态：`exists`、`chunk_gone`（替换文档后）、`doc_deleted`、`purged` 四种都要覆盖。
+- 分区：
+  - 每日维护会补建缺失的分区。
+  - `RETRIEVAL_LOG_KEEP_DAYS` 为空时不删除任何数据；有值时只删除整月都过期的分区。
+- 迁移：旧数据搬过来后 `detail_status = none`，降级后数据还在。
+
+前端：详情页的追踪切片高亮、隐藏条目的显示、四种切片状态的显示。
+
+### 17.12 实施顺序
+
+1. 数据迁移、分区和模型（17.3 节），以及每日维护的改造。
+2. 写入：收集器、各函数的配合修改，`retrieval_id` / `trace_id`（17.4、17.5 节）。
+3. 写入耗时实测（17.10 节）。结果不达标就停下来讨论，不要继续往下做。
+4. 详情接口、列表扩展和权限隐藏（17.6.2、17.6.3 节）。
+5. 彻底清除（17.6.4 节）。
+6. 界面（17.7 节）。
+7. 巡检（17.9 节），并更新 README 和部署说明中有关检索记录保留期的描述。

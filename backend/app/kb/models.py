@@ -1,9 +1,9 @@
 """知识库、文档、切片、检索记录的数据表。"""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, event, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -155,21 +155,59 @@ class Chunk(Base, TimestampMixin):
     updated_by: Mapped[str | None] = mapped_column(String(32), comment="最后修改者账号")
 
 
+# 检索记录三张表都是按 created_at 每月一个分区的分区表（见 app/kb/partitions.py 和设计文档 17.3 节）。
+# 分区表的主键必须包含分区键，所以主键里都带 created_at。
+RETRIEVAL_PARTITIONED = {"postgresql_partition_by": "RANGE (created_at)"}
+
+DETAIL_SAVED = "saved"
+DETAIL_MISSING = "missing"
+DETAIL_NONE = "none"
+
+# 检索失败时停在哪一步
+STAGE_RESOLVE = "resolve"
+STAGE_EMBEDDING = "embedding"
+STAGE_VECTOR_STORE = "vector_store"
+STAGE_INTERNAL = "internal"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 class RetrievalLog(Base):
     __tablename__ = "retrieval_log"
     __table_args__ = (
         Index("ix_retrieval_log_created_at", "created_at"),
-        Index("ix_retrieval_log_account_id", "account_id"),
-        {"comment": "检索记录：每次调用召回接口或召回测试的情况，按配置的天数保留"},
+        Index("ix_retrieval_log_account_id_created_at", "account_id", "created_at"),
+        Index("ix_retrieval_log_id", "id"),
+        Index(
+            "ix_retrieval_log_trace_id_created_at",
+            "trace_id",
+            "created_at",
+            postgresql_where=text("trace_id IS NOT NULL"),
+        ),
+        Index("ix_retrieval_log_kb_ids", "kb_ids", postgresql_using="gin"),
+        {
+            "comment": "检索记录：每次调用召回接口或召回测试的汇总情况；按月分区，默认永久保存",
+            **RETRIEVAL_PARTITIONED,
+        },
     )
 
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
+    id: Mapped[str] = mapped_column(
+        String(32), primary_key=True, default=new_id, comment="主键，即对外的 retrieval_id，检索开始时生成"
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), comment="检索时间"
+        DateTime(timezone=True),
+        primary_key=True,
+        default=_now,
+        comment="检索开始的时间，由应用赋值；同时是分区键，详情和切片摘要用同一个值",
     )
     account_id: Mapped[str] = mapped_column(String(32), comment="调用者账号")
     api_key_id: Mapped[str | None] = mapped_column(
         String(32), comment="使用的密钥；在管理界面做召回测试时为空"
+    )
+    trace_id: Mapped[str | None] = mapped_column(
+        String(128), comment="调用方自己的追踪号（如对话 ID），平台原样保存，可按它搜索"
     )
     kb_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, comment="本次请求检索的知识库")
     query: Mapped[str] = mapped_column(Text, comment="查询文本")
@@ -183,3 +221,76 @@ class RetrievalLog(Base):
         String(16), comment="结果：ok 成功，forbidden 无权限被拒绝，error 出错"
     )
     error_code: Mapped[str | None] = mapped_column(String(64), comment="未成功时的错误码")
+    detail_status: Mapped[str] = mapped_column(
+        String(16),
+        default=DETAIL_SAVED,
+        comment="检索过程详情：saved 已保存，missing 写入失败，none 功能上线前的旧记录",
+    )
+    failed_stage: Mapped[str | None] = mapped_column(
+        String(16),
+        comment="失败时停在哪一步：resolve 权限与知识库判定，embedding 查询向量化，"
+        "vector_store 向量库检索，internal 其他",
+    )
+
+
+class RetrievalLogDetail(Base):
+    __tablename__ = "retrieval_log_detail"
+    __table_args__ = (
+        {"comment": "检索过程详情：一次检索一行，保存当时的检索条件和各步骤的名次、分数；按月分区", **RETRIEVAL_PARTITIONED},
+    )
+
+    retrieval_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="对应的检索记录")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), primary_key=True, comment="与检索记录的 created_at 相同，分区键"
+    )
+    conditions: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, comment="当时的检索条件：请求、分词结果、过滤表达式、各集合的模型与召回数量、被跳过的库、各步骤耗时"
+    )
+    stages: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, comment="各步骤的结果：各集合两路召回、粗排、精排、最终结果；只有切片 ID、名次和分数"
+    )
+    error: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, comment="检索失败时的 stage、code、message；成功时为空"
+    )
+
+
+class RetrievalLogHit(Base):
+    __tablename__ = "retrieval_log_hit"
+    __table_args__ = (
+        Index("ix_retrieval_log_hit_doc_id_created_at", "doc_id", "created_at"),
+        Index("ix_retrieval_log_hit_chunk_id_created_at", "chunk_id", "created_at"),
+        Index("ix_retrieval_log_hit_kb_id_created_at", "kb_id", "created_at"),
+        {
+            "comment": "检索涉及的切片快照：一次检索中出现在任何一步的每个不同切片一行；按月分区",
+            **RETRIEVAL_PARTITIONED,
+        },
+    )
+
+    retrieval_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="对应的检索记录")
+    chunk_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="切片")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), primary_key=True, comment="与检索记录的 created_at 相同，分区键"
+    )
+    kb_id: Mapped[str] = mapped_column(String(32), comment="切片所属的知识库")
+    doc_id: Mapped[str] = mapped_column(String(32), comment="切片所属的文档")
+    seq: Mapped[int] = mapped_column(Integer, comment="当时切片在文档中的序号")
+    doc_name: Mapped[str | None] = mapped_column(String(255), comment="当时的文档名；彻底清除后为空")
+    snippet: Mapped[str | None] = mapped_column(Text, comment="当时切片内容的前 200 字；彻底清除后为空")
+    final_rank: Mapped[int | None] = mapped_column(
+        Integer, comment="在最终返回结果中的名次，从 1 开始；没有返回为空"
+    )
+    purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), comment="彻底清除摘要和文档名的时间；没有清除为空"
+    )
+
+
+def _add_default_partition(table: Any, connection: Any, **_: Any) -> None:
+    """用 metadata.create_all 建表时（测试环境）同时建 DEFAULT 分区，否则分区表无法写入。
+    正式环境的表和分区由迁移建立。"""
+    from app.kb.partitions import create_default
+
+    create_default(connection, table.name)
+
+
+for _table in (RetrievalLog.__table__, RetrievalLogDetail.__table__, RetrievalLogHit.__table__):
+    event.listen(_table, "after_create", _add_default_partition)

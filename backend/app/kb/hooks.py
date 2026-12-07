@@ -1,13 +1,14 @@
 """知识库模块登记给平台的回调：启动补数据、中断恢复、运行状态、每日维护、模型占用。"""
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.common.db import SessionLocal
+from app.common.db import SessionLocal, engine
 from app.config import get_settings
+from app.kb import partitions
 from app.kb.ingest import tasks
 from app.kb.models import (
     DOC_EMBEDDING,
@@ -17,7 +18,6 @@ from app.kb.models import (
     KB_REBUILDING,
     Document,
     KnowledgeBase,
-    RetrievalLog,
 )
 from app.modelhub.models import ModelProvider, ProviderModel
 from app.ops.recovery import GRACE, requeue
@@ -108,17 +108,19 @@ def status(db: Session) -> tuple[list[StatusItem], list[str]]:
     return items, warnings
 
 
-def purge_retrieval_logs() -> int:
-    """删除超过保留天数的检索记录，返回删除的条数。"""
-    cutoff = datetime.now(UTC) - timedelta(days=get_settings().RETRIEVAL_LOG_KEEP_DAYS)
-    with SessionLocal() as db:
-        removed = db.execute(delete(RetrievalLog).where(RetrievalLog.created_at < cutoff)).rowcount
-        db.commit()
-    return removed
+def maintain_retrieval_partitions() -> tuple[list[str], list[str]]:
+    """补建检索记录的分区，并按保留天数删除过期的整月分区。返回（新建的，删除的）分区名。"""
+    with engine.begin() as conn:
+        created = partitions.ensure_partitions(conn)
+        dropped = partitions.drop_expired(conn, get_settings().RETRIEVAL_LOG_KEEP_DAYS)
+    return created, dropped
 
 
 def daily() -> str:
-    return f"清理检索记录 {purge_retrieval_logs()} 条"
+    created, dropped = maintain_retrieval_partitions()
+    return f"检索记录分区：新建 {len(created)} 个，删除过期 {len(dropped)} 个" + (
+        f"（删除 {', '.join(dropped)}）" if dropped else ""
+    )
 
 
 def model_usage(db: Session, model_ids: list[str]) -> dict[str, int]:

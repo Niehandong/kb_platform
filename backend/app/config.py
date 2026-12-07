@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,7 +64,13 @@ class Settings(BaseSettings):
 
     # 业务限制
     UPLOAD_MAX_SIZE_MB: int = 50
-    RETRIEVAL_LOG_KEEP_DAYS: int = 30
+    # 检索记录保留天数；留空表示永久保存。有值时每日维护删除整个月份都已过期的分区
+    RETRIEVAL_LOG_KEEP_DAYS: int | None = None
+
+    @field_validator("RETRIEVAL_LOG_KEEP_DAYS", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def database_url(self) -> str:
