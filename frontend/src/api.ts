@@ -269,6 +269,8 @@ export interface SearchResult {
   results: SearchHit[];
   /** 不影响结果的问题，如重排序模型暂时不可用 */
   warnings: string[];
+  /** 本次检索的编号，可在检索记录里查看过程 */
+  retrieval_id: string;
 }
 
 export interface ApiKey {

@@ -448,3 +448,55 @@ body {
   font-size: 14px;
   word-break: break-all;
 }
+
+/* 检索记录详情：追踪中的切片高亮，无权查看的条目置灰；各步骤耗时条 */
+.ant-table-wrapper .trace-row > td {
+  background: #e6f4ff !important;
+}
+
+.ant-table-wrapper .trace-hidden > td {
+  color: #b9c2c6;
+}
+
+.trace-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+}
+
+.timing-bars {
+  margin-top: 16px;
+  max-width: 640px;
+}
+
+.timing-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.timing-label {
+  width: 120px;
+  color: var(--ink-soft);
+}
+
+.timing-track {
+  flex: 1;
+  height: 8px;
+  background: #f0f0f0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.timing-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.timing-value {
+  width: 80px;
+  text-align: right;
+}

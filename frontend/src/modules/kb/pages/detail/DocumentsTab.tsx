@@ -1,9 +1,9 @@
 import { ReloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { App, Button, Dropdown, Input, Select, Space, Switch, Table, Tag } from "antd";
+import { App, Button, Checkbox, Dropdown, Input, Select, Space, Switch, Table, Tag } from "antd";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { canEdit, Doc, errorText, fileSize, http, Kb, MODE_TEXT, Page, STATUS_TEXT } from "../../../../api";
+import { canEdit, canManage, Doc, errorText, fileSize, http, Kb, MODE_TEXT, Page, STATUS_TEXT } from "../../../../api";
 import StatusTag from "../../components/StatusTag";
 import UploadModal from "../../components/UploadModal";
 
@@ -60,14 +60,29 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
     }
   };
 
-  const remove = (doc: Doc) =>
+  const remove = (doc: Doc) => {
+    const purge = { checked: false };
     modal.confirm({
       title: `删除「${doc.name}」？`,
-      content: "文档的全部切片和原始文件会一起删除，不能恢复。",
+      content: (
+        <>
+          <p>文档的全部切片和原始文件会一起删除，不能恢复。</p>
+          {canManage(kb.my_level) && (
+            <Checkbox onChange={(e) => (purge.checked = e.target.checked)}>
+              同时清除检索记录里这份文档的切片摘要和文档名
+            </Checkbox>
+          )}
+        </>
+      ),
       okText: "删除",
       okButtonProps: { danger: true },
-      onOk: () => act(() => http.delete(`/documents/${doc.id}`), "文档已删除"),
+      onOk: () =>
+        act(
+          () => http.delete(`/documents/${doc.id}`, { params: purge.checked ? { purge_retrieval: true } : undefined }),
+          "文档已删除",
+        ),
     });
+  };
 
   return (
     <>

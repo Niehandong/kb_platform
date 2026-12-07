@@ -104,15 +104,25 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
 
   const busy = kb.status === "rebuilding" && !kb.rebuild_error;
 
-  const remove = () =>
+  const remove = () => {
+    const purge = { checked: false };
     modal.confirm({
       title: `删除知识库「${kb.name}」？`,
-      content: `里面的 ${kb.document_count} 份文档、全部切片和原始文件都会删除，不能恢复。`,
+      content: (
+        <>
+          <p>里面的 {kb.document_count} 份文档、全部切片和原始文件都会删除，不能恢复。</p>
+          <Checkbox onChange={(e) => (purge.checked = e.target.checked)}>
+            同时清除检索记录里这个知识库的切片摘要和文档名
+          </Checkbox>
+        </>
+      ),
       okText: "删除知识库",
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await http.delete(`/knowledge-bases/${kb.id}`);
+          await http.delete(`/knowledge-bases/${kb.id}`, {
+            params: purge.checked ? { purge_retrieval: true } : undefined,
+          });
           message.success("知识库已删除");
           navigate("/kb");
         } catch (e) {
@@ -120,6 +130,7 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
         }
       },
     });
+  };
 
   return (
     <Space direction="vertical" size={16} style={{ width: "100%" }}>

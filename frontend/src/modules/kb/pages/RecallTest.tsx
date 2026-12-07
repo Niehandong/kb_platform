@@ -2,7 +2,7 @@ import { SearchOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Card, Empty, Form, Input, InputNumber, Radio, Select, Space, Switch, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { errorText, http, Kb, SearchResult } from "../../../api";
+import { errorDetail, errorText, http, Kb, SearchResult } from "../../../api";
 import PageContainer from "../../../platform/components/PageContainer";
 
 const SCORE_TEXT: Record<string, string> = {
@@ -18,6 +18,7 @@ export default function RecallTest() {
   const [kbs, setKbs] = useState<Kb[]>([]);
   const [result, setResult] = useState<SearchResult | null>(null);
   const [error, setError] = useState("");
+  const [failedId, setFailedId] = useState("");
   const [busy, setBusy] = useState(false);
   const [form] = Form.useForm();
 
@@ -35,11 +36,13 @@ export default function RecallTest() {
   const submit = async (values: Record<string, unknown>) => {
     setBusy(true);
     setError("");
+    setFailedId("");
     try {
       setResult((await http.post<SearchResult>("/recall-test", values)).data);
     } catch (e) {
       setResult(null);
       setError(errorText(e));
+      setFailedId((errorDetail(e).retrieval_id as string | undefined) ?? "");
     } finally {
       setBusy(false);
     }
@@ -110,6 +113,10 @@ export default function RecallTest() {
         extra={
           result && (
             <Space size={8}>
+              <span className="muted">
+                检索编号 <span className="num">{result.retrieval_id}</span>
+              </span>
+              <Link to={`/retrievals/${result.retrieval_id}`}>查看检索过程</Link>
               {result.reranked && (
                 <Tag color="purple" bordered={false}>
                   已重排序
@@ -123,7 +130,14 @@ export default function RecallTest() {
           )
         }
       >
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && (
+          <Alert
+            type="error"
+            showIcon
+            message={error}
+            action={failedId && <Link to={`/retrievals/${failedId}`}>查看检索过程</Link>}
+          />
+        )}
         {!error && !result && (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择知识库、输入问题后点「检索」" />
         )}

@@ -19,9 +19,10 @@ import {
 } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { canEdit, Chunk, Doc, errorCode, errorDetail, errorText, fileSize, http, Kb, MODE_TEXT } from "../../../api";
+import { canEdit, canManage, Chunk, Doc, errorCode, errorDetail, errorText, fileSize, http, Kb, MODE_TEXT } from "../../../api";
 import PageContainer from "../../../platform/components/PageContainer";
 import ChunkConfigFields from "../components/ChunkConfigFields";
+import { RetrievalLogTable } from "../components/RetrievalLogTable";
 import StatusTag from "../components/StatusTag";
 import UploadModal from "../components/UploadModal";
 
@@ -36,6 +37,7 @@ interface ChunkPage {
 export default function DocDetail() {
   const { docId = "" } = useParams();
   const { message, modal } = App.useApp();
+  const [hitChunk, setHitChunk] = useState<Chunk | null>(null);
   const [doc, setDoc] = useState<Doc | null>(null);
   const [kb, setKb] = useState<Kb | null>(null);
   const [error, setError] = useState("");
@@ -112,6 +114,7 @@ export default function DocDetail() {
     );
 
   const editable = canEdit(kb.my_level);
+  const manageable = canManage(kb.my_level);
   const shown: View = chunks?.view ?? "active";
   // 能改的只有两种：已入库且文档可用；或待确认的新版本
   const chunksEditable =
@@ -372,6 +375,18 @@ export default function DocDetail() {
                       {chunk.origin === "manual" && <Tag color="blue">手工新增</Tag>}
                       {chunk.is_edited && <Tag color="blue">已修改</Tag>}
                       {!chunk.enabled && <Tag>已停用</Tag>}
+                      {manageable && shown === "active" && (
+                        <Button
+                          type="link"
+                          size="small"
+                          onClick={() => {
+                            setHitChunk(chunk);
+                            document.getElementById("retrieval-hits")?.scrollIntoView({ behavior: "smooth" });
+                          }}
+                        >
+                          检索命中
+                        </Button>
+                      )}
                       {chunksEditable && (
                         <Space size={2}>
                           <Switch
@@ -430,6 +445,30 @@ export default function DocDetail() {
           </>
         )}
       </Card>
+
+      {manageable && (
+        <Card
+          id="retrieval-hits"
+          title="检索命中情况"
+          style={{ marginTop: 16 }}
+          extra={
+            hitChunk && (
+              <Tag closable bordered={false} color="blue" onClose={() => setHitChunk(null)}>
+                只看第 {hitChunk.seq + 1} 片
+              </Tag>
+            )
+          }
+        >
+          <p className="muted" style={{ marginTop: 0 }}>
+            涉及这份文档的检索。「进了候选但没返回」说明它被召回了，但在粗排或精排后排到了返回条数之外。
+          </p>
+          <RetrievalLogTable
+            key={hitChunk?.id ?? "doc"}
+            docId={hitChunk ? undefined : doc.id}
+            chunkId={hitChunk?.id}
+          />
+        </Card>
+      )}
 
       <Modal
         title={editing?.chunk ? `修改第 ${editing.chunk.seq + 1} 片` : "添加切片"}
