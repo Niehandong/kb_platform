@@ -1,7 +1,9 @@
-import { Alert, App, Button, Empty, Form, Input, InputNumber, Radio, Select, Space, Switch, Tag } from "antd";
+import { SearchOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Card, Empty, Form, Input, InputNumber, Radio, Select, Space, Switch, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { errorText, http, Kb, SearchResult } from "../../../api";
+import PageContainer from "../../../platform/components/PageContainer";
 
 const SCORE_TEXT: Record<string, string> = {
   cosine: "分数是余弦相似度，越接近 1 越相似，可以跨次比较。",
@@ -44,77 +46,100 @@ export default function RecallTest() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>召回测试</h1>
-          <p>
-            输入一个问题，看知识库会返回哪些切片。应用调用召回接口时拿到的就是这些结果。
-            知识库设置了重排序模型时，会先多召回一些候选，再按重排序模型给出的相关度排序。
-          </p>
-        </div>
-      </div>
-
-      <Form form={form} layout="vertical" onFinish={submit} initialValues={{ mode: "hybrid", top_k: 10, rerank: true }}>
-        <Form.Item label="知识库" name="kb_ids" rules={[{ required: true, message: "请至少选择一个知识库" }]}>
-          <Select
-            mode="multiple"
-            maxCount={10}
-            placeholder="选择要检索的知识库，最多 10 个"
-            optionFilterProp="label"
-            options={kbs.map((k) => ({ value: k.id, label: k.name, disabled: k.status !== "active" }))}
-          />
-        </Form.Item>
-        <Form.Item label="问题" name="query" rules={[{ required: true, whitespace: true, message: "请输入问题" }]}>
-          <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} maxLength={2000} placeholder="例如 划线机中转台卡料怎么处理" />
-        </Form.Item>
-        <Space size={24} wrap align="start">
-          <Form.Item label="检索方式" name="mode">
-            <Radio.Group
-              options={[
-                { value: "hybrid", label: "融合" },
-                { value: "vector", label: "向量" },
-                { value: "keyword", label: "关键字" },
-              ]}
+    <PageContainer
+      title="召回测试"
+      description="输入一个问题，看知识库会返回哪些切片。应用调用召回接口时拿到的就是这些结果。知识库设置了重排序模型时，会先多召回一些候选，再按重排序模型给出的相关度排序。"
+    >
+      <Card title="检索条件" style={{ marginBottom: 16 }}>
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={submit}
+          initialValues={{ mode: "hybrid", top_k: 10, rerank: true }}
+        >
+          <Form.Item label="知识库" name="kb_ids" rules={[{ required: true, message: "请至少选择一个知识库" }]}>
+            <Select
+              mode="multiple"
+              maxCount={10}
+              placeholder="选择要检索的知识库，最多 10 个"
+              optionFilterProp="label"
+              options={kbs.map((k) => ({ value: k.id, label: k.name, disabled: k.status !== "active" }))}
             />
           </Form.Item>
-          <Form.Item label="返回条数" name="top_k">
-            <InputNumber min={1} max={50} />
+          <Form.Item label="问题" name="query" rules={[{ required: true, whitespace: true, message: "请输入问题" }]}>
+            <Input.TextArea
+              autoSize={{ minRows: 2, maxRows: 5 }}
+              maxLength={2000}
+              placeholder="例如 划线机中转台卡料怎么处理"
+            />
           </Form.Item>
-          <Form.Item
-            label="重排序"
-            name="rerank"
-            valuePropName="checked"
-            tooltip="只对设置了重排序模型的知识库生效；关掉可以对比重排序前后的差别"
-          >
-            <Switch />
-          </Form.Item>
-        </Space>
-        <div>
-          <Button type="primary" htmlType="submit" loading={busy}>
-            检索
-          </Button>
-        </div>
-      </Form>
+          <Space size={32} wrap align="end">
+            <Form.Item label="检索方式" name="mode">
+              <Radio.Group
+                optionType="button"
+                buttonStyle="solid"
+                options={[
+                  { value: "hybrid", label: "融合" },
+                  { value: "vector", label: "向量" },
+                  { value: "keyword", label: "关键字" },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item label="返回条数" name="top_k">
+              <InputNumber min={1} max={50} />
+            </Form.Item>
+            <Form.Item
+              label="重排序"
+              name="rerank"
+              valuePropName="checked"
+              tooltip="只对设置了重排序模型的知识库生效；关掉可以对比重排序前后的差别"
+            >
+              <Switch />
+            </Form.Item>
+            <Form.Item>
+              <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={busy}>
+                检索
+              </Button>
+            </Form.Item>
+          </Space>
+        </Form>
+      </Card>
 
-      <div style={{ marginTop: 28 }}>
+      <Card
+        title="检索结果"
+        extra={
+          result && (
+            <Space size={8}>
+              {result.reranked && (
+                <Tag color="purple" bordered={false}>
+                  已重排序
+                </Tag>
+              )}
+              <span className="muted">
+                返回 <span className="num">{result.results.length}</span> 条，用时{" "}
+                <span className="num">{result.took_ms}</span> 毫秒
+              </span>
+            </Space>
+          )
+        }
+      >
         {error && <Alert type="error" showIcon message={error} />}
+        {!error && !result && (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择知识库、输入问题后点「检索」" />
+        )}
         {result && (
           <>
             {result.warnings.map((w) => (
               <Alert key={w} type="warning" showIcon message={w} style={{ marginBottom: 12 }} />
             ))}
-            <p className="muted">
-              {result.reranked && (
-                <Tag color="purple" style={{ marginRight: 8 }}>
-                  已重排序
-                </Tag>
-              )}
-              返回 <span className="num">{result.results.length}</span> 条，用时 <span className="num">{result.took_ms}</span>{" "}
-              毫秒。{SCORE_TEXT[result.score_type]}
+            <p className="muted" style={{ marginTop: 0 }}>
+              {SCORE_TEXT[result.score_type]}
             </p>
             {result.results.length === 0 && (
-              <Empty description="没有找到相关的切片。关键字检索只返回包含查询词的内容，可以换成融合或向量再试。" />
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="没有找到相关的切片。关键字检索只返回包含查询词的内容，可以换成融合或向量再试。"
+              />
             )}
             {result.results.map((hit, i) => (
               <div className="hit" key={hit.chunk_id}>
@@ -124,7 +149,7 @@ export default function RecallTest() {
                   <span>第 {hit.seq + 1} 片</span>
                   {hit.metadata.heading_path && <span>{hit.metadata.heading_path}</span>}
                   {hit.metadata.page != null && <span>第 {hit.metadata.page} 页</span>}
-                  {form.getFieldValue("kb_ids")?.length > 1 && <Tag>{hit.kb_name}</Tag>}
+                  {form.getFieldValue("kb_ids")?.length > 1 && <Tag bordered={false}>{hit.kb_name}</Tag>}
                   <span className="hit-score">{hit.score.toFixed(4)}</span>
                 </div>
                 <pre className="chunk-text" style={{ padding: 0 }}>
@@ -134,7 +159,7 @@ export default function RecallTest() {
             ))}
           </>
         )}
-      </div>
-    </div>
+      </Card>
+    </PageContainer>
   );
 }

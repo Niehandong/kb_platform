@@ -1,10 +1,28 @@
 import { DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
-import { App, Button, Checkbox, Drawer, Dropdown, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography, Upload } from "antd";
+import {
+  App,
+  Button,
+  Card,
+  Checkbox,
+  Drawer,
+  Dropdown,
+  Form,
+  Input,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  Upload,
+} from "antd";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 import { Account, errorText, http, Page } from "../../../api";
 import { useAuth } from "../../../auth";
 import KeyManager from "../components/KeyManager";
+import PageContainer from "../../../platform/components/PageContainer";
 
 interface ImportResult {
   created: { row: number; username: string; display_name: string; initial_password: string }[];
@@ -128,17 +146,17 @@ export default function Accounts() {
   };
 
   const copyImported = () => {
-    const text = (imported?.created ?? []).map((c) => `${c.username}\t${c.display_name}\t${c.initial_password}`).join("\n");
+    const text = (imported?.created ?? [])
+      .map((c) => `${c.username}\t${c.display_name}\t${c.initial_password}`)
+      .join("\n");
     void navigator.clipboard?.writeText(text).then(() => message.success("已复制，可以粘贴到表格里"));
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>账号</h1>
-          <p>个人账号用来登录这个界面；服务账号给应用使用，只有密钥，不能登录。账号只能停用，不能删除。</p>
-        </div>
+    <PageContainer
+      title="账号"
+      description="个人账号用来登录这个界面；服务账号给应用使用，只有密钥，不能登录。账号只能停用，不能删除。"
+      extra={
         <Space wrap>
           <Button icon={<DownloadOutlined />} onClick={downloadTemplate}>
             下载导入模板
@@ -150,134 +168,155 @@ export default function Accounts() {
             创建账号
           </Button>
         </Space>
-      </div>
+      }
+    >
+      <Card>
+        <Space style={{ marginBottom: 16 }} wrap>
+          <Input.Search
+            allowClear
+            placeholder="按登录名或显示名称查找"
+            style={{ width: 260 }}
+            onSearch={(keyword) => setQuery((q) => ({ ...q, page: 1, keyword }))}
+          />
+          <Select
+            allowClear
+            placeholder="全部类型"
+            style={{ width: 130 }}
+            options={[
+              { value: "person", label: "个人账号" },
+              { value: "service", label: "服务账号" },
+            ]}
+            onChange={(account_type) => setQuery((q) => ({ ...q, page: 1, account_type }))}
+          />
+        </Space>
 
-      <Space style={{ marginBottom: 16 }} wrap>
-        <Input.Search
-          allowClear
-          placeholder="按登录名或显示名称查找"
-          style={{ width: 260 }}
-          onSearch={(keyword) => setQuery((q) => ({ ...q, page: 1, keyword }))}
-        />
-        <Select
-          allowClear
-          placeholder="全部类型"
-          style={{ width: 130 }}
-          options={[
-            { value: "person", label: "个人账号" },
-            { value: "service", label: "服务账号" },
-          ]}
-          onChange={(account_type) => setQuery((q) => ({ ...q, page: 1, account_type }))}
-        />
-      </Space>
-
-      <Table<Account>
-        rowKey="id"
-        loading={loading}
-        dataSource={data.items}
-        pagination={{
-          current: query.page,
-          total: data.total,
-          pageSize: 20,
-          showSizeChanger: false,
-          showTotal: (t) => `共 ${t} 个`,
-          onChange: (page) => setQuery((q) => ({ ...q, page })),
-        }}
-        columns={[
-          {
-            title: "账号",
-            render: (_, a) => (
-              <div>
-                {a.display_name}
-                {a.id === me?.id && <span className="muted">（我）</span>}
-                <div className="muted" style={{ fontSize: 12 }}>
-                  {a.username}
+        <Table<Account>
+          rowKey="id"
+          loading={loading}
+          dataSource={data.items}
+          pagination={{
+            current: query.page,
+            total: data.total,
+            pageSize: 20,
+            showSizeChanger: false,
+            showTotal: (t) => `共 ${t} 个`,
+            onChange: (page) => setQuery((q) => ({ ...q, page })),
+          }}
+          columns={[
+            {
+              title: "账号",
+              render: (_, a) => (
+                <div>
+                  {a.display_name}
+                  {a.id === me?.id && <span className="muted">（我）</span>}
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {a.username}
+                  </div>
                 </div>
-              </div>
-            ),
-          },
-          {
-            title: "类型",
-            width: 200,
-            render: (_, a) => (
-              <>
-                <Tag>{a.account_type === "service" ? "服务账号" : "个人账号"}</Tag>
-                {a.is_admin && <Tag color="cyan">平台管理员</Tag>}
-                {a.must_change_password && <Tag color="gold">未改初始密码</Tag>}
-              </>
-            ),
-          },
-          ...capabilities.map((c) => ({
-            title: `可${c.label}`,
-            width: 120,
-            render: (_: unknown, a: Account) =>
-              a.account_type === "service" ? (
-                <span className="muted">—</span>
-              ) : (
-                <Checkbox
-                  checked={Boolean(a.capabilities[c.code])}
-                  disabled={a.is_admin}
-                  aria-label={`${a.display_name} 是否可以${c.label}`}
-                  onChange={(e) => update(a, { capabilities: { [c.code]: e.target.checked } }, "已修改")}
-                />
               ),
-          })),
-          { title: "状态", width: 90, render: (_, a) => (a.status === "active" ? <Tag color="green">正常</Tag> : <Tag>已停用</Tag>) },
-          {
-            title: "最近登录",
-            width: 150,
-            render: (_, a) =>
-              a.account_type === "service" ? "—" : a.last_login_at ? dayjs(a.last_login_at).format("MM-DD HH:mm") : "从未登录",
-          },
-          {
-            title: "",
-            width: 90,
-            render: (_, a) => (
-              <Dropdown
-                menu={{
-                  items: [
-                    { key: "keys", label: "管理密钥", onClick: () => setKeysOf(a) },
-                    ...(a.account_type === "person"
-                      ? [
-                          { key: "reset", label: "重置密码", onClick: () => reset(a) },
-                          {
-                            key: "admin",
-                            label: a.is_admin ? "取消平台管理员" : "设为平台管理员",
+            },
+            {
+              title: "类型",
+              width: 200,
+              render: (_, a) => (
+                <>
+                  <Tag>{a.account_type === "service" ? "服务账号" : "个人账号"}</Tag>
+                  {a.is_admin && <Tag color="cyan">平台管理员</Tag>}
+                  {a.must_change_password && <Tag color="gold">未改初始密码</Tag>}
+                </>
+              ),
+            },
+            ...capabilities.map((c) => ({
+              title: `可${c.label}`,
+              width: 120,
+              render: (_: unknown, a: Account) =>
+                a.account_type === "service" ? (
+                  <span className="muted">—</span>
+                ) : (
+                  <Checkbox
+                    checked={Boolean(a.capabilities[c.code])}
+                    disabled={a.is_admin}
+                    aria-label={`${a.display_name} 是否可以${c.label}`}
+                    onChange={(e) => update(a, { capabilities: { [c.code]: e.target.checked } }, "已修改")}
+                  />
+                ),
+            })),
+            {
+              title: "状态",
+              width: 90,
+              render: (_, a) => (a.status === "active" ? <Tag color="green">正常</Tag> : <Tag>已停用</Tag>),
+            },
+            {
+              title: "最近登录",
+              width: 150,
+              render: (_, a) =>
+                a.account_type === "service"
+                  ? "—"
+                  : a.last_login_at
+                    ? dayjs(a.last_login_at).format("MM-DD HH:mm")
+                    : "从未登录",
+            },
+            {
+              title: "操作",
+              width: 90,
+              render: (_, a) => (
+                <Dropdown
+                  menu={{
+                    items: [
+                      { key: "keys", label: "管理密钥", onClick: () => setKeysOf(a) },
+                      ...(a.account_type === "person"
+                        ? [
+                            { key: "reset", label: "重置密码", onClick: () => reset(a) },
+                            {
+                              key: "admin",
+                              label: a.is_admin ? "取消平台管理员" : "设为平台管理员",
+                              disabled: a.id === me?.id,
+                              onClick: () => update(a, { is_admin: !a.is_admin }, "已修改"),
+                            },
+                          ]
+                        : []),
+                      { type: "divider" as const },
+                      a.status === "active"
+                        ? {
+                            key: "disable",
+                            label: "停用",
+                            danger: true,
                             disabled: a.id === me?.id,
-                            onClick: () => update(a, { is_admin: !a.is_admin }, "已修改"),
+                            onClick: () =>
+                              modal.confirm({
+                                title: `停用「${a.display_name}」？`,
+                                content: "停用后不能登录，名下的密钥也立刻失效。之后可以重新启用。",
+                                okText: "停用",
+                                okButtonProps: { danger: true },
+                                onOk: () => update(a, { status: "disabled" }, "账号已停用"),
+                              }),
+                          }
+                        : {
+                            key: "enable",
+                            label: "重新启用",
+                            onClick: () => update(a, { status: "active" }, "账号已启用"),
                           },
-                        ]
-                      : []),
-                    { type: "divider" as const },
-                    a.status === "active"
-                      ? {
-                          key: "disable",
-                          label: "停用",
-                          danger: true,
-                          disabled: a.id === me?.id,
-                          onClick: () =>
-                            modal.confirm({
-                              title: `停用「${a.display_name}」？`,
-                              content: "停用后不能登录，名下的密钥也立刻失效。之后可以重新启用。",
-                              okText: "停用",
-                              okButtonProps: { danger: true },
-                              onOk: () => update(a, { status: "disabled" }, "账号已停用"),
-                            }),
-                        }
-                      : { key: "enable", label: "重新启用", onClick: () => update(a, { status: "active" }, "账号已启用") },
-                  ],
-                }}
-              >
-                <Button type="link" size="small">
-                  操作
-                </Button>
-              </Dropdown>
-            ),
-          },
-        ]}
-      />
+                    ],
+                  }}
+                >
+                  <Button type="link" size="small">
+                    操作
+                  </Button>
+                </Dropdown>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
-      <Modal title="创建账号" open={creating} onCancel={() => setCreating(false)} onOk={create} okText="创建" destroyOnHidden>
+      <Modal
+        title="创建账号"
+        open={creating}
+        onCancel={() => setCreating(false)}
+        onOk={create}
+        okText="创建"
+        destroyOnHidden
+      >
         <Form
           form={form}
           layout="vertical"
@@ -307,7 +346,11 @@ export default function Accounts() {
           >
             <Input />
           </Form.Item>
-          <Form.Item label="显示名称" name="display_name" rules={[{ required: true, whitespace: true, message: "请填写显示名称" }]}>
+          <Form.Item
+            label="显示名称"
+            name="display_name"
+            rules={[{ required: true, whitespace: true, message: "请填写显示名称" }]}
+          >
             <Input maxLength={64} placeholder={type === "service" ? "例如 诊断助手" : "姓名"} />
           </Form.Item>
           {type !== "service" && (
@@ -322,7 +365,12 @@ export default function Accounts() {
           )}
           {type !== "service" &&
             capabilities.map((c) => (
-              <Form.Item key={c.code} name={["capabilities", c.code]} valuePropName="checked" style={{ marginBottom: 0 }}>
+              <Form.Item
+                key={c.code}
+                name={["capabilities", c.code]}
+                valuePropName="checked"
+                style={{ marginBottom: 0 }}
+              >
                 <Checkbox>可以{c.label}</Checkbox>
               </Form.Item>
             ))}
@@ -403,6 +451,6 @@ export default function Accounts() {
           </>
         )}
       </Modal>
-    </div>
+    </PageContainer>
   );
 }

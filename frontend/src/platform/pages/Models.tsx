@@ -1,4 +1,11 @@
-import { ApiOutlined, AppstoreOutlined, CheckCircleFilled, CloseCircleFilled, CloudDownloadOutlined, PlusOutlined } from "@ant-design/icons";
+import {
+  ApiOutlined,
+  AppstoreOutlined,
+  CheckCircleFilled,
+  CloseCircleFilled,
+  CloudDownloadOutlined,
+  PlusOutlined,
+} from "@ant-design/icons";
 import {
   Alert,
   App,
@@ -34,6 +41,7 @@ import {
   ProviderModel,
   TestResult,
 } from "../../api";
+import PageContainer from "../components/PageContainer";
 
 const TYPE_COLOR: Record<ModelType, string> = { embedding: "blue", rerank: "purple" };
 
@@ -171,20 +179,15 @@ export default function Models() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>模型连接</h1>
-          <p>
-            每个连接是一个 OpenAI 兼容的模型接口（地址 + 密钥），可以添加多个，各自修改、测试。
-            在「管理模型」里从这个连接的模型列表中勾选要用的向量模型（embedding）和重排序模型（rerank）。
-          </p>
-        </div>
+    <PageContainer
+      title="模型连接"
+      description="每个连接是一个 OpenAI 兼容的模型接口（地址 + 密钥），可以添加多个，各自修改、测试。在「管理模型」里从这个连接的模型列表中勾选要用的向量模型（embedding）和重排序模型（rerank）。"
+      extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing("new")}>
           添加连接
         </Button>
-      </div>
-
+      }
+    >
       <Card styles={{ body: { padding: 0 } }}>
         {providers === null ? (
           <div style={{ padding: 48, textAlign: "center" }}>
@@ -243,7 +246,13 @@ export default function Models() {
                 width: 330,
                 render: (_, p) => (
                   <Space size={0} wrap>
-                    <Button type="link" size="small" icon={<ApiOutlined />} loading={testing === p.id} onClick={() => test(p)}>
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<ApiOutlined />}
+                      loading={testing === p.id}
+                      onClick={() => test(p)}
+                    >
                       测试
                     </Button>
                     <Button type="link" size="small" onClick={() => setEditing(p)}>
@@ -348,7 +357,7 @@ export default function Models() {
       >
         {managing && <ManageModels provider={managing} onChanged={load} />}
       </Drawer>
-    </div>
+    </PageContainer>
   );
 }
 
@@ -529,7 +538,7 @@ function ModelTable({
           render: (_, m) => <Switch size="small" checked={m.enabled} onChange={(v) => onUpdate(m, { enabled: v })} />,
         },
         {
-          title: "",
+          title: "操作",
           width: 160,
           render: (_, m) => (
             <Space size={0}>
@@ -644,7 +653,12 @@ function ModelPicker({
         勾选要用的模型并确认类型；添加时会按所选类型再试调一次。
       </Typography.Paragraph>
       <Space style={{ marginBottom: 12 }}>
-        <Input.Search allowClear placeholder="按名称筛选" onChange={(e) => setFilter(e.target.value)} style={{ width: 240 }} />
+        <Input.Search
+          allowClear
+          placeholder="按名称筛选"
+          onChange={(e) => setFilter(e.target.value)}
+          style={{ width: 240 }}
+        />
         <Switch checked={onlyUsable} onChange={setOnlyUsable} />
         <span>只看识别出类型的</span>
       </Space>
@@ -659,7 +673,9 @@ function ModelPicker({
           getCheckboxProps: (m) => ({ disabled: !!m.added_model_id }),
           preserveSelectedRowKeys: true,
         }}
-        locale={{ emptyText: onlyUsable ? "没有识别出向量或重排序模型，可以关闭「只看识别出类型的」手动选择" : "没有模型" }}
+        locale={{
+          emptyText: onlyUsable ? "没有识别出向量或重排序模型，可以关闭「只看识别出类型的」手动选择" : "没有模型",
+        }}
         columns={[
           { title: "模型", dataIndex: "name" },
           {

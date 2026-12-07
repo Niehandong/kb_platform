@@ -1,8 +1,10 @@
-import { Alert, Breadcrumb, Result, Spin, Tabs, Tag } from "antd";
+import { SearchOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, Descriptions, Result, Spin, Tag } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { canEdit, canManage, errorText, http, Kb, LEVEL_TEXT } from "../../../api";
 import { OperationLogTable } from "../../../platform/components/LogTables";
+import PageContainer from "../../../platform/components/PageContainer";
 import { RetrievalLogTable } from "../components/RetrievalLogTable";
 import DocumentsTab from "./detail/DocumentsTab";
 import GrantsTab from "./detail/GrantsTab";
@@ -38,7 +40,12 @@ export default function KbDetail() {
   }, [kb, load]);
 
   if (error) return <Result status="warning" title={error} extra={<Link to="/kb">回到知识库列表</Link>} />;
-  if (!kb) return <Spin style={{ margin: 48 }} />;
+  if (!kb)
+    return (
+      <div className="center-spin">
+        <Spin />
+      </div>
+    );
 
   const tabs = [
     { key: "docs", label: "文档", children: <DocumentsTab kb={kb} onChanged={load} /> },
@@ -54,19 +61,53 @@ export default function KbDetail() {
       : []),
   ];
 
+  const active = tabs.some((t) => t.key === params.get("tab")) ? params.get("tab")! : "docs";
+
   return (
-    <div className="page">
-      <Breadcrumb items={[{ title: <Link to="/kb">知识库</Link> }, { title: kb.name }]} style={{ marginBottom: 12 }} />
-      <div className="page-head">
-        <div>
-          <h1>
-            {kb.name} <Tag style={{ verticalAlign: "middle", fontWeight: 400 }}>{LEVEL_TEXT[kb.my_level]}</Tag>
-            {kb.is_public && <Tag style={{ verticalAlign: "middle", fontWeight: 400 }}>公开</Tag>}
-          </h1>
-          {kb.description && <p>{kb.description}</p>}
-        </div>
-        <Link to={`/recall?kb=${kb.id}`}>在这个知识库里做召回测试</Link>
-      </div>
+    <PageContainer
+      breadcrumb={[{ title: "工作台" }, { title: "知识库", to: "/kb" }, { title: kb.name }]}
+      title={kb.name}
+      tags={
+        <>
+          <Tag color={kb.my_level === "manage" ? "blue" : undefined} bordered={false}>
+            {LEVEL_TEXT[kb.my_level]}
+          </Tag>
+          {kb.is_public && (
+            <Tag color="green" bordered={false}>
+              公开
+            </Tag>
+          )}
+        </>
+      }
+      description={
+        <>
+          {kb.description && <div style={{ marginBottom: 8 }}>{kb.description}</div>}
+          <Descriptions
+            size="small"
+            column={{ xs: 1, md: 3 }}
+            items={[
+              { key: "docs", label: "文档", children: <span className="num">{kb.document_count} 份</span> },
+              {
+                key: "embed",
+                label: "向量模型",
+                children: `${kb.embedding_model}（${kb.embedding_dim} 维）`,
+              },
+              { key: "rerank", label: "重排序模型", children: kb.rerank_model ?? "不重排序" },
+            ]}
+          />
+        </>
+      }
+      extra={
+        <Link to={`/recall?kb=${kb.id}`}>
+          <Button icon={<SearchOutlined />}>召回测试</Button>
+        </Link>
+      }
+      tabs={{
+        items: tabs.map(({ key, label }) => ({ key, label })),
+        activeKey: active,
+        onChange: (tab) => setParams({ tab }, { replace: true }),
+      }}
+    >
       {kb.status === "rebuilding" && (
         <Alert
           type={kb.rebuild_error ? "error" : "info"}
@@ -87,12 +128,11 @@ export default function KbDetail() {
           message={`${kb.model_problem}。暂时不能入库和做向量检索，关键字检索不受影响；可以在「设置」里更换向量模型。`}
         />
       )}
-      <Tabs
-        activeKey={params.get("tab") ?? "docs"}
-        onChange={(tab) => setParams({ tab }, { replace: true })}
-        items={tabs}
-        destroyOnHidden
-      />
-    </div>
+      {active === "settings" ? (
+        tabs.find((t) => t.key === active)?.children
+      ) : (
+        <Card>{tabs.find((t) => t.key === active)?.children}</Card>
+      )}
+    </PageContainer>
   );
 }

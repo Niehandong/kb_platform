@@ -1,19 +1,26 @@
 import { PlusOutlined } from "@ant-design/icons";
-import { Alert, App, Breadcrumb, Button, Form, Input, Modal, Pagination, Result, Segmented, Space, Spin, Switch, Tag } from "antd";
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Descriptions,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Pagination,
+  Result,
+  Segmented,
+  Space,
+  Spin,
+  Switch,
+  Tag,
+} from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import {
-  canEdit,
-  Chunk,
-  Doc,
-  errorCode,
-  errorDetail,
-  errorText,
-  fileSize,
-  http,
-  Kb,
-  MODE_TEXT,
-} from "../../../api";
+import { canEdit, Chunk, Doc, errorCode, errorDetail, errorText, fileSize, http, Kb, MODE_TEXT } from "../../../api";
+import PageContainer from "../../../platform/components/PageContainer";
 import ChunkConfigFields from "../components/ChunkConfigFields";
 import StatusTag from "../components/StatusTag";
 import UploadModal from "../components/UploadModal";
@@ -97,13 +104,19 @@ export default function DocDetail() {
   }, [doc, loadDoc, loadChunks]);
 
   if (error) return <Result status="warning" title={error} extra={<Link to="/kb">回到知识库列表</Link>} />;
-  if (!doc || !kb) return <Spin style={{ margin: 48 }} />;
+  if (!doc || !kb)
+    return (
+      <div className="center-spin">
+        <Spin />
+      </div>
+    );
 
   const editable = canEdit(kb.my_level);
   const shown: View = chunks?.view ?? "active";
   // 能改的只有两种：已入库且文档可用；或待确认的新版本
   const chunksEditable =
-    editable && ((shown === "active" && doc.status === "ready") || (shown === "pending" && doc.status === "pending_confirm"));
+    editable &&
+    ((shown === "active" && doc.status === "ready") || (shown === "pending" && doc.status === "pending_confirm"));
 
   const act = async (run: () => Promise<unknown>, done: string) => {
     setBusy(true);
@@ -166,7 +179,10 @@ export default function DocDetail() {
     const values = await rechunkForm.validateFields();
     setBusy(true);
     try {
-      await http.post(`/documents/${doc.id}/rechunk`, { chunk_config: values.chunk_config, discard_edits: discardEdits });
+      await http.post(`/documents/${doc.id}/rechunk`, {
+        chunk_config: values.chunk_config,
+        discard_edits: discardEdits,
+      });
       message.success("正在按新设置重新切分");
       setRechunking(false);
       setView(undefined);
@@ -194,44 +210,70 @@ export default function DocDetail() {
   const fellBack = doc.chunk_config.mode === "heading" && doc.chunk_config.effective_mode === "length";
 
   return (
-    <div className="page">
-      <Breadcrumb
-        style={{ marginBottom: 12 }}
-        items={[
-          { title: <Link to="/kb">知识库</Link> },
-          { title: <Link to={`/kb/${kb.id}`}>{kb.name}</Link> },
-          { title: doc.name },
-        ]}
-      />
-      <div className="page-head">
-        <div>
-          <h1>{doc.name}</h1>
-          <p>
-            <StatusTag doc={doc} />
-            <span style={{ marginLeft: 12 }}>
-              {fileSize(doc.file_size)}，{MODE_TEXT[mode]}，共 <span className="num">{doc.chunk_count}</span> 片
-            </span>
-            {doc.pending_file && (
-              <span style={{ marginLeft: 12 }}>
-                正在替换为新文件「{doc.pending_file.name}」（{fileSize(doc.pending_file.file_size)}）
-              </span>
-            )}
-            {Object.entries(doc.tags).map(([k, v]) => (
-              <Tag key={k} style={{ marginLeft: 8 }}>
-                {k}：{v}
-              </Tag>
-            ))}
-          </p>
-        </div>
-        {editable && (
+    <PageContainer
+      breadcrumb={[
+        { title: "工作台" },
+        { title: "知识库", to: "/kb" },
+        { title: kb.name, to: `/kb/${kb.id}` },
+        { title: doc.name },
+      ]}
+      title={doc.name}
+      tags={<StatusTag doc={doc} />}
+      description={
+        <Descriptions
+          size="small"
+          column={{ xs: 1, md: 3 }}
+          items={[
+            { key: "size", label: "文件大小", children: fileSize(doc.file_size) },
+            { key: "mode", label: "切分方式", children: MODE_TEXT[mode] },
+            { key: "count", label: "切片", children: <span className="num">{doc.chunk_count} 片</span> },
+            ...(doc.pending_file
+              ? [
+                  {
+                    key: "pending",
+                    label: "正在替换为",
+                    children: `「${doc.pending_file.name}」（${fileSize(doc.pending_file.file_size)}）`,
+                  },
+                ]
+              : []),
+            ...(Object.keys(doc.tags).length
+              ? [
+                  {
+                    key: "tags",
+                    label: "标签",
+                    children: (
+                      <Space size={[4, 4]} wrap>
+                        {Object.entries(doc.tags).map(([k, v]) => (
+                          <Tag key={k} bordered={false}>
+                            {k}：{v}
+                          </Tag>
+                        ))}
+                      </Space>
+                    ),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      }
+      extra={
+        editable && (
           <Space wrap>
             {doc.status === "pending_confirm" && (
-              <Button type="primary" loading={busy} onClick={() => act(() => http.post(`/documents/${doc.id}/confirm`), "已确认，正在入库")}>
+              <Button
+                type="primary"
+                loading={busy}
+                onClick={() => act(() => http.post(`/documents/${doc.id}/confirm`), "已确认，正在入库")}
+              >
                 确认入库
               </Button>
             )}
             {doc.status === "failed" && (
-              <Button type="primary" loading={busy} onClick={() => act(() => http.post(`/documents/${doc.id}/retry`), "已重新开始处理")}>
+              <Button
+                type="primary"
+                loading={busy}
+                onClick={() => act(() => http.post(`/documents/${doc.id}/retry`), "已重新开始处理")}
+              >
                 重试
               </Button>
             )}
@@ -240,14 +282,17 @@ export default function DocDetail() {
             )}
             {doc.status === "ready" && <Button onClick={() => setReplacing(true)}>用新文件替换</Button>}
             {doc.replacing && ["pending_confirm", "failed"].includes(doc.status) && (
-              <Button loading={busy} onClick={() => act(() => http.post(`/documents/${doc.id}/cancel-replace`), "已放弃新版本")}>
+              <Button
+                loading={busy}
+                onClick={() => act(() => http.post(`/documents/${doc.id}/cancel-replace`), "已放弃新版本")}
+              >
                 放弃新版本
               </Button>
             )}
           </Space>
-        )}
-      </div>
-
+        )
+      }
+    >
       {doc.status === "failed" && (
         <Alert
           type="error"
@@ -278,104 +323,113 @@ export default function DocDetail() {
         />
       )}
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "8px 0 16px" }}>
-        {doc.replacing && doc.status !== "parsing" ? (
-          <Segmented<View>
-            value={shown}
-            onChange={(v) => {
-              setView(v);
-              setPage(1);
-            }}
-            options={[
-              { value: "pending", label: "新版本（未入库）" },
-              { value: "active", label: "已入库的版本" },
-            ]}
-          />
-        ) : (
-          <span />
-        )}
-        <span className="muted num">{chunks ? `共 ${chunks.total} 片` : ""}</span>
-      </div>
-
-      {doc.status === "parsing" ? (
-        <Spin tip="正在解析和切分…" style={{ margin: 48 }}>
-          <div style={{ height: 80 }} />
-        </Spin>
-      ) : !chunks ? (
-        <Spin style={{ margin: 48 }} />
-      ) : (
-        <>
-          <div className="chunk-list">
-            {chunks.items.map((chunk) => (
-              <div key={chunk.id} className={`chunk${chunk.enabled ? "" : " is-disabled"}`}>
-                <span className="chunk-seq">{chunk.seq + 1}</span>
-                <div className="chunk-body">
-                  <div className="chunk-meta">
-                    <span className="grow">
-                      {chunk.metadata.heading_path && <span>{chunk.metadata.heading_path}</span>}
-                      {chunk.metadata.page != null && <span style={{ marginLeft: 8 }}>第 {chunk.metadata.page} 页</span>}
-                      {!chunk.metadata.heading_path && chunk.metadata.page == null && <span>{chunk.char_count} 字</span>}
-                    </span>
-                    {chunk.origin === "manual" && <Tag color="blue">手工新增</Tag>}
-                    {chunk.is_edited && <Tag color="blue">已修改</Tag>}
-                    {!chunk.enabled && <Tag>已停用</Tag>}
-                    {chunksEditable && (
-                      <Space size={2}>
-                        <Switch
-                          size="small"
-                          checked={chunk.enabled}
-                          aria-label={`第 ${chunk.seq + 1} 片是否参与检索`}
-                          onChange={(v) => toggleChunk(chunk, v)}
-                        />
-                        <Button
-                          type="link"
-                          size="small"
-                          onClick={() => {
-                            setEditing({ chunk });
-                            editForm.setFieldsValue({ content: chunk.content });
-                          }}
-                        >
-                          修改
-                        </Button>
-                        <Button type="link" size="small" danger onClick={() => removeChunk(chunk)}>
-                          删除
-                        </Button>
-                      </Space>
-                    )}
-                  </div>
-                  <pre className="chunk-text">{chunk.content}</pre>
-                </div>
-                {chunksEditable && (
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<PlusOutlined />}
-                    className="muted"
-                    style={{ marginTop: 6 }}
-                    onClick={() => {
-                      setEditing({ position: chunk.seq + 1 });
-                      editForm.setFieldsValue({ content: "" });
-                    }}
-                  >
-                    在这一片后面添加
-                  </Button>
-                )}
-              </div>
-            ))}
+      <Card
+        title="切片"
+        extra={
+          <Space size={12}>
+            {doc.replacing && doc.status !== "parsing" && (
+              <Segmented<View>
+                value={shown}
+                onChange={(v) => {
+                  setView(v);
+                  setPage(1);
+                }}
+                options={[
+                  { value: "pending", label: "新版本（未入库）" },
+                  { value: "active", label: "已入库的版本" },
+                ]}
+              />
+            )}
+            <span className="muted num">{chunks ? `共 ${chunks.total} 片` : ""}</span>
+          </Space>
+        }
+      >
+        {doc.status === "parsing" ? (
+          <Spin tip="正在解析和切分…" style={{ margin: 48 }}>
+            <div style={{ height: 80 }} />
+          </Spin>
+        ) : !chunks ? (
+          <div className="center-spin">
+            <Spin />
           </div>
-          {chunks.total === 0 && <p className="muted">这个版本没有切片。</p>}
-          {chunks.total > PAGE_SIZE && (
-            <Pagination
-              style={{ marginTop: 8, textAlign: "right" }}
-              current={page}
-              total={chunks.total}
-              pageSize={PAGE_SIZE}
-              showSizeChanger={false}
-              onChange={setPage}
-            />
-          )}
-        </>
-      )}
+        ) : (
+          <>
+            <div className="chunk-list">
+              {chunks.items.map((chunk) => (
+                <div key={chunk.id} className={`chunk${chunk.enabled ? "" : " is-disabled"}`}>
+                  <span className="chunk-seq">{chunk.seq + 1}</span>
+                  <div className="chunk-body">
+                    <div className="chunk-meta">
+                      <span className="grow">
+                        {chunk.metadata.heading_path && <span>{chunk.metadata.heading_path}</span>}
+                        {chunk.metadata.page != null && (
+                          <span style={{ marginLeft: 8 }}>第 {chunk.metadata.page} 页</span>
+                        )}
+                        {!chunk.metadata.heading_path && chunk.metadata.page == null && (
+                          <span>{chunk.char_count} 字</span>
+                        )}
+                      </span>
+                      {chunk.origin === "manual" && <Tag color="blue">手工新增</Tag>}
+                      {chunk.is_edited && <Tag color="blue">已修改</Tag>}
+                      {!chunk.enabled && <Tag>已停用</Tag>}
+                      {chunksEditable && (
+                        <Space size={2}>
+                          <Switch
+                            size="small"
+                            checked={chunk.enabled}
+                            aria-label={`第 ${chunk.seq + 1} 片是否参与检索`}
+                            onChange={(v) => toggleChunk(chunk, v)}
+                          />
+                          <Button
+                            type="link"
+                            size="small"
+                            onClick={() => {
+                              setEditing({ chunk });
+                              editForm.setFieldsValue({ content: chunk.content });
+                            }}
+                          >
+                            修改
+                          </Button>
+                          <Button type="link" size="small" danger onClick={() => removeChunk(chunk)}>
+                            删除
+                          </Button>
+                        </Space>
+                      )}
+                    </div>
+                    <pre className="chunk-text">{chunk.content}</pre>
+                  </div>
+                  {chunksEditable && (
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      className="muted"
+                      style={{ marginTop: 6 }}
+                      onClick={() => {
+                        setEditing({ position: chunk.seq + 1 });
+                        editForm.setFieldsValue({ content: "" });
+                      }}
+                    >
+                      在这一片后面添加
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+            {chunks.total === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个版本没有切片" />}
+            {chunks.total > PAGE_SIZE && (
+              <Pagination
+                style={{ marginTop: 8, textAlign: "right" }}
+                current={page}
+                total={chunks.total}
+                pageSize={PAGE_SIZE}
+                showSizeChanger={false}
+                onChange={setPage}
+              />
+            )}
+          </>
+        )}
+      </Card>
 
       <Modal
         title={editing?.chunk ? `修改第 ${editing.chunk.seq + 1} 片` : "添加切片"}
@@ -390,7 +444,9 @@ export default function DocDetail() {
           <Form.Item
             name="content"
             rules={[{ required: true, whitespace: true, message: "请填写内容" }]}
-            extra={shown === "active" ? "保存后立刻生效，下一次检索就按新内容。" : "保存后只是改了预览，确认入库后才能搜到。"}
+            extra={
+              shown === "active" ? "保存后立刻生效，下一次检索就按新内容。" : "保存后只是改了预览，确认入库后才能搜到。"
+            }
           >
             <Input.TextArea autoSize={{ minRows: 8, maxRows: 22 }} maxLength={4000} showCount />
           </Form.Item>
@@ -411,7 +467,12 @@ export default function DocDetail() {
             ? "用原文件按新设置切一遍，先给你预览。确认入库之前，现在的版本照常可以检索。"
             : "按新设置重新切一遍，之后可以再预览。"}
         </p>
-        <Form form={rechunkForm} layout="vertical" preserve={false} initialValues={{ chunk_config: { ...doc.chunk_config } }}>
+        <Form
+          form={rechunkForm}
+          layout="vertical"
+          preserve={false}
+          initialValues={{ chunk_config: { ...doc.chunk_config } }}
+        >
           <ChunkConfigFields />
         </Form>
       </Modal>
@@ -428,6 +489,6 @@ export default function DocDetail() {
           void reload();
         }}
       />
-    </div>
+    </PageContainer>
   );
 }

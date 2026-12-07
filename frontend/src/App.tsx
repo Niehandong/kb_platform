@@ -1,10 +1,25 @@
-// 管理界面的外壳：左侧菜单和页面由已启用的模块组装（见 modules/index.ts），平台公共页面固定在后面。
-import { ApiOutlined, AuditOutlined, DashboardOutlined, UserOutlined } from "@ant-design/icons";
-import { Dropdown, Layout, Menu, MenuProps, Spin } from "antd";
+// 管理界面的外壳（Ant Design Pro 风格）：深色侧边菜单 + 顶栏 + 内容区。
+// 菜单和页面由已启用的模块组装（见 modules/index.ts），平台公共页面固定在后面。
+import {
+  ApiOutlined,
+  AuditOutlined,
+  DashboardOutlined,
+  DownOutlined,
+  LockOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  ReadOutlined,
+  SettingOutlined,
+  UserOutlined,
+} from "@ant-design/icons";
+import { Avatar, Button, Dropdown, Layout, Menu, MenuProps, Spin, Tag } from "antd";
+import { useMemo, useState } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 import { enabledModules } from "./modules";
 import { MenuEntry } from "./modules/types";
+import { Crumb, MenuTrailContext } from "./platform/components/PageContainer";
 import ChangePassword from "./platform/pages/ChangePassword";
 import Login from "./platform/pages/Login";
 import Logs from "./platform/pages/Logs";
@@ -13,10 +28,13 @@ import SystemStatus from "./platform/pages/SystemStatus";
 
 // 平台公共部分的管理页面
 const PLATFORM_ADMIN_MENU: MenuEntry[] = [
-  { key: "/models", icon: <ApiOutlined />, label: "模型" },
+  { key: "/models", icon: <ApiOutlined />, label: "模型连接" },
   { key: "/logs", icon: <AuditOutlined />, label: "日志" },
   { key: "/system", icon: <DashboardOutlined />, label: "系统状态" },
 ];
+
+const ADMIN_GROUP = "admin";
+const COLLAPSED_KEY = "kb.sider.collapsed";
 
 function useModules() {
   const { modules } = useAuth();
@@ -24,8 +42,12 @@ function useModules() {
 }
 
 /** 登录后的首页：第一个模块的第一个菜单 */
+function homeOf(modules: ReturnType<typeof enabledModules>) {
+  return modules.flatMap((m) => m.menu ?? [])[0]?.key ?? "/keys";
+}
+
 function useHome() {
-  return useModules().flatMap((m) => m.menu ?? [])[0]?.key ?? "/keys";
+  return homeOf(useModules());
 }
 
 function Shell() {
@@ -33,48 +55,93 @@ function Shell() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const modules = useModules();
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
+  const [openKeys, setOpenKeys] = useState<string[]>([ADMIN_GROUP]);
+
+  const userMenu = useMemo(() => modules.flatMap((m) => m.menu ?? []), [modules]);
+  const adminMenu = useMemo(
+    () => (account?.is_admin ? [...modules.flatMap((m) => m.adminMenu ?? []), ...PLATFORM_ADMIN_MENU] : []),
+    [modules, account?.is_admin],
+  );
+
   if (!account) return <Navigate to="/login" replace />;
   if (account.must_change_password) return <Navigate to="/change-password" replace />;
 
   const items: MenuProps["items"] = [
-    ...modules.flatMap((m) => m.menu ?? []),
-    ...(account.is_admin
-      ? [{ type: "divider" as const }, ...modules.flatMap((m) => m.adminMenu ?? []), ...PLATFORM_ADMIN_MENU]
+    ...userMenu,
+    ...(adminMenu.length
+      ? [{ key: ADMIN_GROUP, icon: <SettingOutlined />, label: "系统管理", children: adminMenu }]
       : []),
   ];
   const aliases: Record<string, string> = Object.assign({}, ...modules.map((m) => m.menuAliases ?? {}));
   const first = `/${pathname.split("/")[1]}`;
   const selected = aliases[first] ?? first;
 
+  const adminItem = adminMenu.find((m) => m.key === selected);
+  const userItem = userMenu.find((m) => m.key === selected);
+  const trail: Crumb[] = adminItem
+    ? [{ title: "系统管理" }, { title: adminItem.label, to: adminItem.key }]
+    : userItem
+      ? [{ title: "工作台" }, { title: userItem.label, to: userItem.key }]
+      : [];
+
+  const toggle = () => {
+    localStorage.setItem(COLLAPSED_KEY, collapsed ? "0" : "1");
+    setCollapsed(!collapsed);
+  };
+
   return (
-    <Layout style={{ minHeight: "100vh" }}>
+    <Layout className="shell">
       <Layout.Sider
-        width={208}
+        className="shell-sider"
+        width={220}
+        collapsedWidth={64}
+        collapsed={collapsed}
+        trigger={null}
+        theme="dark"
         breakpoint="lg"
-        collapsedWidth={0}
-        zeroWidthTriggerStyle={{ top: 8, insetInlineEnd: -44, border: "1px solid #dde3e6" }}
-        style={{ borderRight: "1px solid #dde3e6" }}
+        onBreakpoint={(narrow) => setCollapsed(narrow || localStorage.getItem(COLLAPSED_KEY) === "1")}
       >
-        <div className="app-brand">
-          知识库平台
-          <small>文档入库与检索</small>
+        <div className="shell-logo" onClick={() => navigate(homeOf(modules))}>
+          <span className="shell-logo-mark">
+            <ReadOutlined />
+          </span>
+          {!collapsed && <span className="shell-logo-text">知识库平台</span>}
         </div>
         <Menu
+          theme="dark"
           mode="inline"
           selectedKeys={[selected]}
+          openKeys={collapsed ? undefined : openKeys}
+          onOpenChange={setOpenKeys}
           items={items}
           onClick={(e) => navigate(e.key)}
-          style={{ border: "none", padding: "8px" }}
         />
       </Layout.Sider>
-      <Layout>
-        <Layout.Header style={{ display: "flex", justifyContent: "flex-end", borderBottom: "1px solid #dde3e6" }}>
+      <Layout className="shell-main" style={{ marginInlineStart: collapsed ? 64 : 220 }}>
+        <Layout.Header className="shell-header">
+          <Button
+            type="text"
+            className="shell-trigger"
+            aria-label={collapsed ? "展开菜单" : "收起菜单"}
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={toggle}
+          />
+          <div style={{ flex: 1 }} />
           <Dropdown
+            placement="bottomRight"
             menu={{
               items: [
-                { key: "password", label: "修改密码", onClick: () => navigate("/change-password") },
+                {
+                  key: "password",
+                  icon: <LockOutlined />,
+                  label: "修改密码",
+                  onClick: () => navigate("/change-password"),
+                },
+                { type: "divider" },
                 {
                   key: "logout",
+                  icon: <LogoutOutlined />,
                   label: "退出登录",
                   onClick: () => {
                     signOut();
@@ -84,15 +151,24 @@ function Shell() {
               ],
             }}
           >
-            <a onClick={(e) => e.preventDefault()} style={{ color: "inherit" }}>
-              <UserOutlined /> {account.display_name}
-              {account.is_admin ? "（平台管理员）" : ""}
-            </a>
+            <span className="shell-user">
+              <Avatar size="small" icon={<UserOutlined />} style={{ background: "#1677ff" }} />
+              <span>{account.display_name}</span>
+              {account.is_admin && (
+                <Tag color="blue" bordered={false}>
+                  平台管理员
+                </Tag>
+              )}
+              <DownOutlined style={{ fontSize: 10 }} />
+            </span>
           </Dropdown>
         </Layout.Header>
-        <Layout.Content>
-          <Outlet />
+        <Layout.Content className="shell-content">
+          <MenuTrailContext.Provider value={trail}>
+            <Outlet />
+          </MenuTrailContext.Provider>
         </Layout.Content>
+        <Layout.Footer className="shell-footer">知识库平台 · 文档入库与检索</Layout.Footer>
       </Layout>
     </Layout>
   );
@@ -121,13 +197,17 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/change-password" element={<ChangePassword />} />
       <Route element={<Shell />}>
-        {modules.flatMap((m) => m.routes ?? []).map((r) => (
-          <Route key={r.path} path={r.path} element={r.element} />
-        ))}
-        <Route element={<AdminOnly />}>
-          {modules.flatMap((m) => m.adminRoutes ?? []).map((r) => (
+        {modules
+          .flatMap((m) => m.routes ?? [])
+          .map((r) => (
             <Route key={r.path} path={r.path} element={r.element} />
           ))}
+        <Route element={<AdminOnly />}>
+          {modules
+            .flatMap((m) => m.adminRoutes ?? [])
+            .map((r) => (
+              <Route key={r.path} path={r.path} element={r.element} />
+            ))}
           <Route path="/models" element={<Models />} />
           <Route path="/logs" element={<Logs />} />
           <Route path="/system" element={<SystemStatus />} />

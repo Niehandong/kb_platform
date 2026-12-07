@@ -1,3 +1,4 @@
+import { PlusOutlined } from "@ant-design/icons";
 import { App, Button, Form, Modal, Popconfirm, Select, Table, Tag } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { errorText, Grant, http, Kb, Level, LEVEL_TEXT } from "../../../../api";
@@ -61,12 +62,12 @@ export default function GrantsTab({ kb }: { kb: Kb }) {
 
   return (
     <>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 16, marginBottom: 16 }}>
+      <div className="toolbar" style={{ alignItems: "flex-start" }}>
         <p className="muted" style={{ margin: 0, maxWidth: "62ch", lineHeight: 1.6 }}>
           可以授权给分组，也可以授权给单个账号（包括应用使用的服务账号）。一个账号同时有多项授权时，按最高的一档算。
           {kb.is_public && " 这个知识库是公开的，所有账号都至少有只读权限。"}
         </p>
-        <Button type="primary" onClick={() => setAdding(true)}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setAdding(true)}>
           添加授权
         </Button>
       </div>
@@ -100,10 +101,15 @@ export default function GrantsTab({ kb }: { kb: Kb }) {
             ),
           },
           {
-            title: "",
+            title: "操作",
             width: 110,
             render: (_, g) => (
-              <Popconfirm title={`取消「${g.subject_name}」的授权？`} okText="取消授权" cancelText="保留" onConfirm={() => revoke(g)}>
+              <Popconfirm
+                title={`取消「${g.subject_name}」的授权？`}
+                okText="取消授权"
+                cancelText="保留"
+                onConfirm={() => revoke(g)}
+              >
                 <Button type="link" danger size="small">
                   取消授权
                 </Button>

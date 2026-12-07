@@ -1,4 +1,5 @@
 // 密钥的列表、创建、修改、吊销。basePath 是 /me/keys 或 /accounts/<id>/keys。
+import { PlusOutlined } from "@ant-design/icons";
 import {
   App,
   Button,
@@ -73,7 +74,9 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
     setEditing(target);
     if (options === null) {
       try {
-        const loaded = await Promise.all(resourceTypes.map(async (rt) => [rt.type, await scopeOptionLoaders[rt.type]()]));
+        const loaded = await Promise.all(
+          resourceTypes.map(async (rt) => [rt.type, await scopeOptionLoaders[rt.type]()]),
+        );
         setOptions(Object.fromEntries(loaded));
       } catch (e) {
         message.error(errorText(e));
@@ -145,11 +148,14 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
 
   return (
     <>
-      {canCreate && (
-        <Button type="primary" onClick={() => open("new")} style={{ marginBottom: 16 }}>
-          创建密钥
-        </Button>
-      )}
+      <div className="toolbar">
+        <span className="toolbar-title">密钥列表</span>
+        {canCreate && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => open("new")}>
+            创建密钥
+          </Button>
+        )}
+      </div>
       <Table<ApiKey>
         rowKey="id"
         loading={loading}
@@ -179,7 +185,8 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
           {
             title: "每分钟上限",
             width: 110,
-            render: (_, k) => (k.rate_limit_per_minute ? <span className="num">{k.rate_limit_per_minute} 次</span> : "不限"),
+            render: (_, k) =>
+              k.rate_limit_per_minute ? <span className="num">{k.rate_limit_per_minute} 次</span> : "不限",
           },
           {
             title: "过期时间",
@@ -192,7 +199,7 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
             render: (_, k) => (k.last_used_at ? dayjs(k.last_used_at).format("MM-DD HH:mm") : "从未使用"),
           },
           {
-            title: "",
+            title: "操作",
             width: 120,
             render: (_, k) =>
               !k.revoked_at && (
@@ -227,11 +234,7 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
         okText={editing === "new" ? "创建" : "保存"}
         destroyOnHidden
       >
-        <Form<KeyForm>
-          form={form}
-          layout="vertical"
-          preserve={false}
-        >
+        <Form<KeyForm> form={form} layout="vertical" preserve={false}>
           <Form.Item label="名称" name="name" rules={[{ required: true, whitespace: true, message: "请填写名称" }]}>
             <Input maxLength={64} placeholder="用在哪里，例如 诊断助手生产环境" />
           </Form.Item>

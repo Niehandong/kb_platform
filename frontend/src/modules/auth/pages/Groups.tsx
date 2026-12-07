@@ -1,8 +1,9 @@
 import { PlusOutlined } from "@ant-design/icons";
-import { App, Button, Drawer, Form, Input, Modal, Popconfirm, Space, Table } from "antd";
+import { App, Button, Card, Drawer, Form, Input, Modal, Popconfirm, Space, Table } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { Brief, errorText, Group, http } from "../../../api";
 import SubjectSelect from "../components/SubjectSelect";
+import PageContainer from "../../../platform/components/PageContainer";
 
 export default function Groups() {
   const { message, modal } = App.useApp();
@@ -98,12 +99,10 @@ export default function Groups() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>分组</h1>
-          <p>分组是一批账号的集合，比如一条产品线。把知识库授权给分组，组里的人就都有了权限，不用逐个授权。</p>
-        </div>
+    <PageContainer
+      title="分组"
+      description="分组是一批账号的集合，比如一条产品线。把知识库授权给分组，组里的人就都有了权限，不用逐个授权。"
+      extra={
         <Button
           type="primary"
           icon={<PlusOutlined />}
@@ -114,52 +113,54 @@ export default function Groups() {
         >
           创建分组
         </Button>
-      </div>
-
-      <Table<Group>
-        rowKey="id"
-        loading={loading}
-        dataSource={groups}
-        pagination={false}
-        locale={{ emptyText: "还没有分组" }}
-        columns={[
-          { title: "名称", dataIndex: "name", width: 220 },
-          { title: "说明", dataIndex: "description", render: (v: string) => v || <span className="muted">—</span> },
-          { title: "成员", dataIndex: "member_count", width: 90, align: "right", className: "num" },
-          {
-            title: "",
-            width: 220,
-            render: (_, g) => (
-              <Space size={4}>
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() => {
-                    setMembersOf(g);
-                    setMembers([]);
-                    void loadMembers(g);
-                  }}
-                >
-                  管理成员
-                </Button>
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() => {
-                    setEditing(g);
-                    form.setFieldsValue(g);
-                  }}
-                >
-                  修改
-                </Button>
-                <Button type="link" size="small" danger onClick={() => remove(g)}>
-                  删除
-                </Button>
-              </Space>
-            ),
-          },
-        ]}
-      />
+      }
+    >
+      <Card>
+        <Table<Group>
+          rowKey="id"
+          loading={loading}
+          dataSource={groups}
+          pagination={false}
+          locale={{ emptyText: "还没有分组" }}
+          columns={[
+            { title: "名称", dataIndex: "name", width: 220 },
+            { title: "说明", dataIndex: "description", render: (v: string) => v || <span className="muted">—</span> },
+            { title: "成员", dataIndex: "member_count", width: 90, align: "right", className: "num" },
+            {
+              title: "操作",
+              width: 220,
+              render: (_, g) => (
+                <Space size={4}>
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => {
+                      setMembersOf(g);
+                      setMembers([]);
+                      void loadMembers(g);
+                    }}
+                  >
+                    管理成员
+                  </Button>
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => {
+                      setEditing(g);
+                      form.setFieldsValue(g);
+                    }}
+                  >
+                    修改
+                  </Button>
+                  <Button type="link" size="small" danger onClick={() => remove(g)}>
+                    删除
+                  </Button>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <Modal
         title={editing === "new" ? "创建分组" : "修改分组"}
@@ -215,7 +216,7 @@ export default function Groups() {
               ),
             },
             {
-              title: "",
+              title: "操作",
               width: 90,
               render: (_, a) => (
                 <Popconfirm title={`把「${a.display_name}」移出分组？`} okText="移出" onConfirm={() => removeMember(a)}>
@@ -228,6 +229,6 @@ export default function Groups() {
           ]}
         />
       </Drawer>
-    </div>
+    </PageContainer>
   );
 }

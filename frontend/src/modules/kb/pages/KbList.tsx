@@ -1,10 +1,26 @@
-import { PlusOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Checkbox, Empty, Form, Input, Modal, Select, Spin, Tag } from "antd";
-import { useEffect, useState } from "react";
+import { DatabaseOutlined, FileTextOutlined, PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Checkbox,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+} from "antd";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { DEFAULT_CHUNK_CONFIG, errorText, http, Kb, LEVEL_TEXT, modelLabel, SelectableModel } from "../../../api";
 import { useAuth } from "../../../auth";
 import ChunkConfigFields from "../components/ChunkConfigFields";
+import PageContainer from "../../../platform/components/PageContainer";
 
 export default function KbList() {
   const { account } = useAuth();
@@ -17,6 +33,13 @@ export default function KbList() {
   const [rerankers, setRerankers] = useState<SelectableModel[]>([]);
   const [form] = Form.useForm();
   const mayCreate = Boolean(account?.capabilities["kb.create"]);
+  const [keyword, setKeyword] = useState("");
+  const shown = useMemo(() => {
+    const k = keyword.toLowerCase();
+    return (kbs ?? []).filter(
+      (kb) => !k || kb.name.toLowerCase().includes(k) || kb.description.toLowerCase().includes(k),
+    );
+  }, [kbs, keyword]);
 
   useEffect(() => {
     http
@@ -62,47 +85,115 @@ export default function KbList() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>知识库</h1>
-          <p>这里列出你有权限访问的知识库。每个知识库单独授权，别人的库你看不到。</p>
-        </div>
-        {mayCreate && (
+    <PageContainer
+      title="知识库"
+      description="这里列出你有权限访问的知识库。每个知识库单独授权，别人的库你看不到。"
+      extra={
+        mayCreate && (
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             创建知识库
           </Button>
-        )}
-      </div>
-
+        )
+      }
+    >
       {kbs === null ? (
-        <Spin />
-      ) : kbs.length === 0 ? (
-        <Empty
-          description={
-            mayCreate ? "还没有知识库，创建一个开始上传文档。" : "还没有人把知识库授权给你。需要访问请联系知识库的管理者。"
-          }
-        />
-      ) : (
-        <div className="kb-grid">
-          {kbs.map((kb) => (
-            <Link key={kb.id} to={`/kb/${kb.id}`} className="kb-card">
-              <h3>{kb.name}</h3>
-              <p>{kb.description || "没有填写描述"}</p>
-              <footer>
-                <span className="num">{kb.document_count} 份文档</span>
-                <span>
-                  {kb.status === "rebuilding" && <Tag color="orange">重建索引中</Tag>}
-                  {kb.model_problem && kb.status === "active" && <Tag color="red">向量模型不可用</Tag>}
-                  {kb.is_public && <Tag>公开</Tag>}
-                  <Tag color={kb.my_level === "manage" ? "cyan" : undefined} style={{ marginRight: 0 }}>
-                    {LEVEL_TEXT[kb.my_level]}
-                  </Tag>
-                </span>
-              </footer>
-            </Link>
-          ))}
+        <div className="center-spin">
+          <Spin />
         </div>
+      ) : kbs.length === 0 ? (
+        <Card>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              mayCreate
+                ? "还没有知识库，创建一个开始上传文档。"
+                : "还没有人把知识库授权给你。需要访问请联系知识库的管理者。"
+            }
+          >
+            {mayCreate && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                创建知识库
+              </Button>
+            )}
+          </Empty>
+        </Card>
+      ) : (
+        <>
+          <div className="toolbar">
+            <span className="muted">
+              共 <span className="num">{kbs.length}</span> 个知识库
+              {keyword && shown.length !== kbs.length && `，匹配 ${shown.length} 个`}
+            </span>
+            <Input.Search
+              allowClear
+              placeholder="按名称或描述查找"
+              style={{ width: 260 }}
+              onChange={(e) => setKeyword(e.target.value.trim())}
+            />
+          </div>
+          <div className="kb-grid">
+            {mayCreate && !keyword && (
+              <button type="button" className="kb-card-new" onClick={openCreate}>
+                <PlusOutlined />
+                创建知识库
+              </button>
+            )}
+            {shown.map((kb) => (
+              <Card
+                key={kb.id}
+                hoverable
+                className="kb-card"
+                onClick={() => navigate(`/kb/${kb.id}`)}
+                actions={[
+                  <span key="docs" className="num">
+                    <FileTextOutlined /> {kb.document_count} 份文档
+                  </span>,
+                  <Link key="recall" to={`/recall?kb=${kb.id}`} onClick={(e) => e.stopPropagation()}>
+                    <SearchOutlined /> 召回测试
+                  </Link>,
+                ]}
+              >
+                <Card.Meta
+                  avatar={
+                    <span className="kb-card-icon">
+                      <DatabaseOutlined />
+                    </span>
+                  }
+                  title={<Link to={`/kb/${kb.id}`}>{kb.name}</Link>}
+                  description={
+                    <>
+                      <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} className="kb-card-desc">
+                        {kb.description || "没有填写描述"}
+                      </Typography.Paragraph>
+                      <Space size={[4, 4]} wrap>
+                        <Tag color={kb.my_level === "manage" ? "blue" : undefined} bordered={false}>
+                          {LEVEL_TEXT[kb.my_level]}
+                        </Tag>
+                        {kb.is_public && (
+                          <Tag bordered={false} color="green">
+                            公开
+                          </Tag>
+                        )}
+                        {kb.rerank_model && (
+                          <Tag bordered={false} color="purple">
+                            重排序
+                          </Tag>
+                        )}
+                        {kb.status === "rebuilding" && <Tag color="orange">重建索引中</Tag>}
+                        {kb.model_problem && kb.status === "active" && <Tag color="red">向量模型不可用</Tag>}
+                      </Space>
+                    </>
+                  }
+                />
+              </Card>
+            ))}
+          </div>
+          {shown.length === 0 && (
+            <Card>
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`没有名称或描述包含「${keyword}」的知识库`} />
+            </Card>
+          )}
+        </>
       )}
 
       <Modal
@@ -139,7 +230,7 @@ export default function KbList() {
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message="平台还没有可用的向量模型，请联系平台管理员在「模型」里添加模型连接。"
+              message="平台还没有可用的向量模型，请联系平台管理员在「系统管理 → 模型连接」里添加连接和模型。"
             />
           )}
           <Form.Item
@@ -168,6 +259,6 @@ export default function KbList() {
           <ChunkConfigFields />
         </Form>
       </Modal>
-    </div>
+    </PageContainer>
   );
 }

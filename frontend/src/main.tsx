@@ -11,27 +11,26 @@ import "./styles.css";
 
 dayjs.locale("zh-cn");
 
+// Ant Design Pro 的默认观感：拂晓蓝主色、深色侧边栏、浅灰底
 const theme = {
   token: {
-    colorPrimary: "#13697d",
-    colorInfo: "#13697d",
-    colorTextBase: "#16242b",
-    colorBgLayout: "#f3f5f6",
-    colorBorderSecondary: "#dde3e6",
-    borderRadius: 4,
-    fontFamily: '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif',
+    colorPrimary: "#1677ff",
+    colorBgLayout: "#f5f7fa",
+    borderRadius: 6,
+    fontFamily:
+      '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif',
   },
   components: {
     Layout: {
-      siderBg: "#ffffff",
+      siderBg: "#001529",
       headerBg: "#ffffff",
-      headerHeight: 52,
-      headerPadding: "0 24px",
-      triggerBg: "#ffffff",
-      triggerColor: "#16242b",
+      headerHeight: 56,
+      headerPadding: "0 16px",
+      footerBg: "transparent",
     },
-    Menu: { itemBorderRadius: 4, itemSelectedBg: "#e6f1f3" },
-    Table: { headerBg: "#f3f5f6" },
+    Menu: { darkItemBg: "#001529", darkSubMenuItemBg: "#000c17" },
+    Table: { headerBg: "#fafafa" },
+    Card: { headerFontSize: 15 },
   },
 };
 

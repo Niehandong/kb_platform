@@ -1,3 +1,4 @@
+import { ReadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Form, Input } from "antd";
 import { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
@@ -30,8 +31,17 @@ export default function ChangePassword() {
   };
 
   return (
-    <div style={{ display: "grid", placeItems: "center", minHeight: "100vh", padding: 16 }}>
-      <Card title="修改密码" style={{ width: 420, maxWidth: "100%" }}>
+    <div className="login">
+      <div className="login-brand">
+        <span className="shell-logo-mark">
+          <ReadOutlined />
+        </span>
+        知识库平台
+      </div>
+      <p className="login-slogan">
+        {forced ? "首次登录，请先设置你自己的密码" : `为 ${account.display_name} 修改登录密码`}
+      </p>
+      <Card title="修改密码" className="login-card" style={{ width: 420 }}>
         {forced && (
           <Alert
             type="info"

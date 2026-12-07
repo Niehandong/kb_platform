@@ -1,8 +1,9 @@
 import { ReloadOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Card, Descriptions, Progress, Space, Spin, Table, Tag } from "antd";
+import { Alert, App, Button, Card, Col, Descriptions, Progress, Row, Space, Spin, Statistic, Table, Tag } from "antd";
 import dayjs from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 import { errorText, http } from "../../api";
+import PageContainer from "../components/PageContainer";
 
 interface Component {
   ok: boolean;
@@ -73,15 +74,10 @@ export default function SystemStatus() {
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>系统状态</h1>
-          <p>
-            各组件、任务进程和数据盘的状态，每 30 秒刷新。平台每 5 分钟会自动检查一次中断的任务（任务进程重启或 Redis
-            数据丢失后停在「处理中」的文档和知识库）并重新排队。
-          </p>
-        </div>
+    <PageContainer
+      title="系统状态"
+      description="各组件、任务进程和数据盘的状态，每 30 秒刷新。平台每 5 分钟会自动检查一次中断的任务（任务进程重启或 Redis 数据丢失后停在「处理中」的文档和知识库）并重新排队。"
+      extra={
         <Space>
           <Button onClick={recover} loading={recovering}>
             立即恢复中断的任务
@@ -90,14 +86,20 @@ export default function SystemStatus() {
             刷新
           </Button>
         </Space>
-      </div>
-
+      }
+    >
       {status === null ? (
-        <Spin />
+        <div className="center-spin">
+          <Spin />
+        </div>
       ) : (
         <Space direction="vertical" size={16} style={{ width: "100%" }}>
           {status.warnings.length === 0 ? (
-            <Alert type="success" showIcon message={`一切正常（${dayjs(status.checked_at).format("HH:mm:ss")} 检查）`} />
+            <Alert
+              type="success"
+              showIcon
+              message={`一切正常（${dayjs(status.checked_at).format("HH:mm:ss")} 检查）`}
+            />
           ) : (
             <Alert
               type="error"
@@ -113,7 +115,42 @@ export default function SystemStatus() {
             />
           )}
 
-          <Card title="组件" size="small">
+          <Row gutter={[16, 16]}>
+            <Col xs={12} lg={6}>
+              <Card>
+                <Statistic
+                  title="组件正常"
+                  value={Object.values(status.components).filter((c) => c.ok).length}
+                  suffix={`/ ${Object.keys(status.components).length}`}
+                  valueStyle={{
+                    color: Object.values(status.components).every((c) => c.ok) ? "#52c41a" : "#ff4d4f",
+                  }}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} lg={6}>
+              <Card>
+                <Statistic
+                  title="数据盘已用"
+                  value={status.disk ? Math.round(status.disk.used_ratio * 100) : "—"}
+                  suffix={status.disk ? "%" : undefined}
+                  valueStyle={status.disk && status.disk.used_ratio > 0.9 ? { color: "#ff4d4f" } : undefined}
+                />
+              </Card>
+            </Col>
+            <Col xs={12} lg={6}>
+              <Card>
+                <Statistic title="排队中的任务" value={status.queue?.queued ?? "—"} />
+              </Card>
+            </Col>
+            <Col xs={12} lg={6}>
+              <Card>
+                <Statistic title="任务进程" value={status.workers.length} suffix="个" />
+              </Card>
+            </Col>
+          </Row>
+
+          <Card title="组件">
             <Table
               rowKey="name"
               size="small"
@@ -132,7 +169,7 @@ export default function SystemStatus() {
             />
           </Card>
 
-          <Card title="数据盘" size="small">
+          <Card title="数据盘">
             {status.disk ? (
               <Space direction="vertical" style={{ width: "100%" }}>
                 <Progress
@@ -148,7 +185,7 @@ export default function SystemStatus() {
             )}
           </Card>
 
-          <Card title="后台任务" size="small">
+          <Card title="后台任务">
             {status.queue && (
               <Descriptions size="small" column={4} style={{ marginBottom: 12 }}>
                 <Descriptions.Item label="排队中">{status.queue.queued}</Descriptions.Item>
@@ -174,11 +211,16 @@ export default function SystemStatus() {
               dataSource={status.workers}
               columns={[
                 { title: "任务进程", dataIndex: "name" },
-                { title: "状态", dataIndex: "state", width: 100, render: (s: string) => (s === "busy" ? "执行中" : s === "idle" ? "空闲" : s) },
+                {
+                  title: "状态",
+                  dataIndex: "state",
+                  width: 100,
+                  render: (s: string) => (s === "busy" ? "执行中" : s === "idle" ? "空闲" : s),
+                },
                 {
                   title: "正在执行",
                   dataIndex: "current_job",
-                  render: (j: string | null) => (j ? ({ ...PLATFORM_JOB_NAMES, ...status.job_names })[j] ?? j : "—"),
+                  render: (j: string | null) => (j ? ({ ...PLATFORM_JOB_NAMES, ...status.job_names }[j] ?? j) : "—"),
                 },
                 {
                   title: "上次心跳",
@@ -191,6 +233,6 @@ export default function SystemStatus() {
           </Card>
         </Space>
       )}
-    </div>
+    </PageContainer>
   );
 }

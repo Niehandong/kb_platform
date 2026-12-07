@@ -71,7 +71,7 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
 
   return (
     <>
-      <Space style={{ marginBottom: 16, width: "100%", justifyContent: "space-between" }} wrap>
+      <div className="toolbar">
         <Space wrap>
           <Input.Search
             allowClear
@@ -93,7 +93,7 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
             上传文档
           </Button>
         )}
-      </Space>
+      </div>
 
       <Table<Doc>
         rowKey="id"
@@ -138,7 +138,10 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
                 disabled={!editable || BUSY.includes(doc.status)}
                 aria-label={`${doc.name} 是否参与检索`}
                 onChange={(enabled) =>
-                  act(() => http.patch(`/documents/${doc.id}`, { enabled }), enabled ? "已启用" : "已停用，不再参与检索")
+                  act(
+                    () => http.patch(`/documents/${doc.id}`, { enabled }),
+                    enabled ? "已启用" : "已停用，不再参与检索",
+                  )
                 }
               />
             ),
@@ -149,7 +152,7 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
             render: (_, doc) => <span className="num">{dayjs(doc.updated_at).format("MM-DD HH:mm")}</span>,
           },
           {
-            title: "",
+            title: "操作",
             width: 150,
             render: (_, doc) => (
               <Space size={4}>
@@ -158,7 +161,12 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
                   <Dropdown
                     menu={{
                       items: [
-                        { key: "replace", label: "用新文件替换", disabled: doc.status !== "ready", onClick: () => setReplacing(doc) },
+                        {
+                          key: "replace",
+                          label: "用新文件替换",
+                          disabled: doc.status !== "ready",
+                          onClick: () => setReplacing(doc),
+                        },
                         {
                           key: "retry",
                           label: "重试",
@@ -166,7 +174,13 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
                           onClick: () => act(() => http.post(`/documents/${doc.id}/retry`), "已重新开始处理"),
                         },
                         { type: "divider" },
-                        { key: "delete", label: "删除", danger: true, disabled: BUSY.includes(doc.status), onClick: () => remove(doc) },
+                        {
+                          key: "delete",
+                          label: "删除",
+                          danger: true,
+                          disabled: BUSY.includes(doc.status),
+                          onClick: () => remove(doc),
+                        },
                       ],
                     }}
                   >

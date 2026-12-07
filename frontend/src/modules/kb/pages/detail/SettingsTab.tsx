@@ -1,4 +1,4 @@
-import { Alert, App, Button, Checkbox, Divider, Form, Input, Select, Space } from "antd";
+import { Alert, App, Button, Card, Checkbox, Divider, Form, Input, Select, Space } from "antd";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { canManage, errorText, http, Kb, modelLabel, SelectableModel } from "../../../../api";
@@ -122,105 +122,125 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
     });
 
   return (
-    <div style={{ maxWidth: 640 }}>
-      <Form
-        layout="vertical"
-        onFinish={save}
-        initialValues={{
-          name: kb.name,
-          description: kb.description,
-          is_public: kb.is_public,
-          chunk_config: { ...kb.chunk_config },
-        }}
-      >
-        <Form.Item label="名称" name="name" rules={[{ required: true, whitespace: true, message: "请填写名称" }]}>
-          <Input maxLength={128} disabled={!manage} />
-        </Form.Item>
-        <Form.Item label="描述" name="description">
-          <Input.TextArea maxLength={2000} rows={2} disabled={!manage} />
-        </Form.Item>
-        <Form.Item name="is_public" valuePropName="checked" extra="公开后，平台上所有账号都能查看和检索这个知识库。">
-          <Checkbox disabled={!manage}>公开</Checkbox>
-        </Form.Item>
-        <Divider orientation="left" plain>
-          默认切分设置
-        </Divider>
-        <p className="muted">只影响以后上传的文档；已有文档要改切分方式，请到文档页重新切分。</p>
-        <ChunkConfigFields />
-        <Button type="primary" htmlType="submit" loading={saving}>
-          保存设置
-        </Button>
-      </Form>
+    <Space direction="vertical" size={16} style={{ width: "100%" }}>
+      <Card title="基本设置">
+        <Form
+          style={{ maxWidth: 640 }}
+          layout="vertical"
+          onFinish={save}
+          initialValues={{
+            name: kb.name,
+            description: kb.description,
+            is_public: kb.is_public,
+            chunk_config: { ...kb.chunk_config },
+          }}
+        >
+          <Form.Item label="名称" name="name" rules={[{ required: true, whitespace: true, message: "请填写名称" }]}>
+            <Input maxLength={128} disabled={!manage} />
+          </Form.Item>
+          <Form.Item label="描述" name="description">
+            <Input.TextArea maxLength={2000} rows={2} disabled={!manage} />
+          </Form.Item>
+          <Form.Item name="is_public" valuePropName="checked" extra="公开后，平台上所有账号都能查看和检索这个知识库。">
+            <Checkbox disabled={!manage}>公开</Checkbox>
+          </Form.Item>
+          <Divider orientation="left" plain>
+            默认切分设置
+          </Divider>
+          <p className="muted">只影响以后上传的文档；已有文档要改切分方式，请到文档页重新切分。</p>
+          <ChunkConfigFields />
+          <Button type="primary" htmlType="submit" loading={saving}>
+            保存设置
+          </Button>
+        </Form>
+      </Card>
 
       {manage && (
         <>
-          <Divider orientation="left" plain>
-            检索数据
-          </Divider>
-          {kb.model_problem && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message={`${kb.model_problem}。请更换向量模型，或请平台管理员处理模型连接。`}
-            />
-          )}
-          {kb.rebuild_error && (
-            <Alert type="error" showIcon style={{ marginBottom: 12 }} message={`上一次重建索引失败：${kb.rebuild_error}`} />
-          )}
-          <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <span className="muted">
-              向量模型：{kb.embedding_model}（{kb.embedding_dim} 维{kb.embedding_provider ? `，${kb.embedding_provider}` : ""}）
-            </span>
-            <Button onClick={rebuild} disabled={busy}>
-              {busy ? "正在重建索引…" : "重建索引"}
-            </Button>
-            <Space.Compact style={{ width: "100%" }}>
+          <Card title="向量模型与索引">
+            <div style={{ maxWidth: 640 }}>
+              {kb.model_problem && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`${kb.model_problem}。请更换向量模型，或请平台管理员处理模型连接。`}
+                />
+              )}
+              {kb.rebuild_error && (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`上一次重建索引失败：${kb.rebuild_error}`}
+                />
+              )}
+              <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                <span className="muted">
+                  向量模型：{kb.embedding_model}（{kb.embedding_dim} 维
+                  {kb.embedding_provider ? `，${kb.embedding_provider}` : ""}）
+                </span>
+                <Button onClick={rebuild} disabled={busy}>
+                  {busy ? "正在重建索引…" : "重建索引"}
+                </Button>
+                <Space.Compact style={{ width: "100%" }}>
+                  <Select
+                    style={{ flex: 1 }}
+                    placeholder="选择另一个向量模型"
+                    value={target}
+                    onChange={setTarget}
+                    onDropdownVisibleChange={(open) => open && models === null && void loadModels()}
+                    loading={models === null}
+                    disabled={busy}
+                    options={(models ?? [])
+                      .filter((m) => m.id !== kb.embedding_model_id || kb.status === "rebuilding")
+                      .map((m) => ({ value: m.id, label: modelLabel(m) }))}
+                  />
+                  <Button onClick={switchModel} disabled={!target || busy}>
+                    更换向量模型并重建
+                  </Button>
+                </Space.Compact>
+              </Space>
+            </div>
+          </Card>
+          <Card title="重排序">
+            <div style={{ maxWidth: 640 }}>
+              <p className="muted">
+                设置后，检索时先多召回一些候选，再用重排序模型按与问题的相关程度重新排序，通常能让最相关的内容排在前面。
+                修改后立即生效，不需要重建索引；重排序模型暂时不可用时，检索照常返回未重排序的结果。
+              </p>
+              {kb.rerank_problem && kb.rerank_model_id && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={`${kb.rerank_problem}，检索时不会重排序。`}
+                />
+              )}
               <Select
-                style={{ flex: 1 }}
-                placeholder="选择另一个向量模型"
-                value={target}
-                onChange={setTarget}
-                onDropdownVisibleChange={(open) => open && models === null && void loadModels()}
-                loading={models === null}
-                disabled={busy}
-                options={(models ?? [])
-                  .filter((m) => m.id !== kb.embedding_model_id || kb.status === "rebuilding")
-                  .map((m) => ({ value: m.id, label: modelLabel(m) }))}
+                style={{ width: "100%" }}
+                allowClear
+                placeholder={
+                  rerankers?.length === 0 ? "还没有可用的重排序模型，请平台管理员在「模型连接」中添加" : "不重排序"
+                }
+                value={kb.rerank_model_id ?? undefined}
+                loading={rerankers === null || rerankSaving}
+                disabled={rerankSaving}
+                options={rerankOptions}
+                onChange={(v?: string) => void saveReranker(v ?? null)}
               />
-              <Button onClick={switchModel} disabled={!target || busy}>
-                更换向量模型并重建
-              </Button>
-            </Space.Compact>
-          </Space>
-          <Divider orientation="left" plain>
-            重排序
-          </Divider>
-          <p className="muted">
-            设置后，检索时先多召回一些候选，再用重排序模型按与问题的相关程度重新排序，通常能让最相关的内容排在前面。
-            修改后立即生效，不需要重建索引；重排序模型暂时不可用时，检索照常返回未重排序的结果。
-          </p>
-          {kb.rerank_problem && kb.rerank_model_id && (
-            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`${kb.rerank_problem}，检索时不会重排序。`} />
-          )}
-          <Select
-            style={{ width: "100%" }}
-            allowClear
-            placeholder={rerankers?.length === 0 ? "还没有可用的重排序模型，请平台管理员在「模型」中添加" : "不重排序"}
-            value={kb.rerank_model_id ?? undefined}
-            loading={rerankers === null || rerankSaving}
-            disabled={rerankSaving}
-            options={rerankOptions}
-            onChange={(v?: string) => void saveReranker(v ?? null)}
-          />
-          <Divider orientation="left" plain>
-            删除
-          </Divider>
-          <Button danger onClick={remove}>
-            删除这个知识库
-          </Button>
+            </div>
+          </Card>
+          <Card title="删除知识库" className="danger-card">
+            <p className="muted" style={{ marginTop: 0 }}>
+              知识库里的全部文档、切片和原始文件都会删除，不能恢复。
+            </p>
+            <Button danger onClick={remove}>
+              删除这个知识库
+            </Button>
+          </Card>
         </>
       )}
-    </div>
+    </Space>
   );
 }
