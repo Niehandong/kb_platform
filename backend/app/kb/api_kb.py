@@ -1,8 +1,9 @@
 """知识库与授权的接口。"""
 
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -211,7 +212,14 @@ def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> 
 
 
 @router.delete("/knowledge-bases/{kb_id}", summary="删除知识库及其全部文档、切片和原始文件，不可恢复")
-def delete_kb(kb_id: str, account: CurrentAccount, db: Db) -> dict:
+def delete_kb(
+    kb_id: str,
+    account: CurrentAccount,
+    db: Db,
+    purge_retrieval: Annotated[
+        bool, Query(description="同时彻底清除检索记录中这个知识库的切片摘要和文档名，在后台任务里执行")
+    ] = False,
+) -> dict:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
     documents = _document_count(db, kb.id)
     kb.status = KB_DELETING
@@ -222,10 +230,10 @@ def delete_kb(kb_id: str, account: CurrentAccount, db: Db) -> dict:
         "knowledge_base",
         kb.id,
         kb_id=kb.id,
-        detail={"name": kb.name, "documents": documents},
+        detail={"name": kb.name, "documents": documents, "purge_retrieval": purge_retrieval},
     )
     db.commit()
-    enqueue(tasks.delete_knowledge_base, kb.id)
+    enqueue(tasks.delete_knowledge_base, kb.id, account.id if purge_retrieval else None)
     return {"deleted_documents": documents}
 
 

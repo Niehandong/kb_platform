@@ -9,7 +9,7 @@
 from copy import deepcopy
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.auth.public import LEVEL_MANAGE, LEVEL_READ, Account, has_level, levels, resource_names
@@ -137,3 +137,16 @@ def build_detail(db: Session, account: Account, log: RetrievalLog) -> dict[str, 
         "chunks": chunks,
         "hidden_kb_count": len(involved - visible),
     }
+
+
+def purge_snippets(db: Session, *, doc_id: str | None = None, kb_id: str | None = None) -> int:
+    """彻底清除检索记录里某个文档或知识库的切片摘要和文档名（设计文档 17.6.4 节），返回清除的行数。
+    不提交事务，由调用方和删除放在同一个事务里。"""
+    query = update(RetrievalLogHit).where(RetrievalLogHit.purged_at.is_(None))
+    if doc_id:
+        query = query.where(RetrievalLogHit.doc_id == doc_id)
+    elif kb_id:
+        query = query.where(RetrievalLogHit.kb_id == kb_id)
+    else:
+        raise ValueError("doc_id 和 kb_id 至少指定一个")
+    return db.execute(query.values(snippet=None, doc_name=None, purged_at=func.now())).rowcount

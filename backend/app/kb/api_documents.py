@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.public import LEVEL_EDIT, LEVEL_READ, Account, CurrentAccount, Db
+from app.auth.public import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, Account, CurrentAccount, Db
 from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
@@ -34,6 +34,7 @@ from app.kb.models import (
     Document,
     KnowledgeBase,
 )
+from app.kb.retrieval.detail import purge_snippets
 from app.kb.schemas import ChunkOut, ChunkPage, DocumentOut, DocumentPage, DocumentUpdateIn, RechunkIn
 
 logger = logging.getLogger(__name__)
@@ -568,8 +569,15 @@ def update_document(doc_id: str, body: DocumentUpdateIn, account: CurrentAccount
 
 
 @router.delete("/documents/{doc_id}", summary="删除文档及其切片和原始文件，不可恢复")
-def delete_document(doc_id: str, account: CurrentAccount, db: Db) -> dict:
-    doc, kb = get_document(db, account, doc_id, LEVEL_EDIT)
+def delete_document(
+    doc_id: str,
+    account: CurrentAccount,
+    db: Db,
+    purge_retrieval: Annotated[
+        bool, Query(description="同时彻底清除检索记录中这个文档的切片摘要和文档名；需要「管理」权限")
+    ] = False,
+) -> dict:
+    doc, kb = get_document(db, account, doc_id, LEVEL_MANAGE if purge_retrieval else LEVEL_EDIT)
     if doc.status in _BUSY:
         require_status(doc, (), "删除，请等处理结束后再试")
     try:
@@ -587,6 +595,18 @@ def delete_document(doc_id: str, account: CurrentAccount, db: Db) -> dict:
         kb_id=kb.id,
         detail={"name": doc.name, "chunks": chunks},
     )
+    purged = None
+    if purge_retrieval:
+        purged = purge_snippets(db, doc_id=doc.id)
+        log_operation(
+            db,
+            account.id,
+            "doc.purge_retrieval",
+            "document",
+            doc.id,
+            kb_id=kb.id,
+            detail={"name": doc.name, "rows": purged},
+        )
     db.delete(doc)
     db.commit()
     try:
@@ -594,4 +614,7 @@ def delete_document(doc_id: str, account: CurrentAccount, db: Db) -> dict:
     except Exception as exc:
         # 文件残留不影响检索结果，只占空间；记录下来即可
         logger.warning("删除文档 %s 的原始文件失败：%s", doc.id, exc)
-    return {"removed_chunks": chunks}
+    result: dict = {"removed_chunks": chunks}
+    if purged is not None:
+        result["purged_retrieval_rows"] = purged
+    return result

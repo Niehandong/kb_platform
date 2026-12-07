@@ -7,6 +7,7 @@ import logging
 
 from sqlalchemy import delete, func, select, update
 
+from app.audit.service import log_operation
 from app.auth import public as auth
 from app.common.clients import enqueue
 from app.common.db import SessionLocal
@@ -30,6 +31,7 @@ from app.kb.models import (
     KnowledgeBase,
 )
 from app.kb.permissions import RESOURCE_TYPE
+from app.kb.retrieval.detail import purge_snippets
 from app.modelhub.embedding import EmbeddingError, embed_texts
 from app.modelhub.service import spec_for
 
@@ -184,8 +186,11 @@ def _embed_document(doc_id: str) -> None:
             logger.warning("删除旧文件 %s 失败，不影响使用：%s", old_key, exc)
 
 
-def delete_knowledge_base(kb_id: str) -> None:
-    """删除知识库的全部数据：Milvus 集合、原始文件、切片、文档、授权、知识库本身。"""
+def delete_knowledge_base(kb_id: str, purge_by: str | None = None) -> None:
+    """删除知识库的全部数据：Milvus 集合、原始文件、切片、文档、授权、知识库本身。
+
+    purge_by 是要求彻底清除检索记录摘要的账号；为空时检索记录不动，详情页显示「文档已删除」。
+    """
     with SessionLocal() as db:
         kb = db.get(KnowledgeBase, kb_id)
         if kb is None:
@@ -196,6 +201,17 @@ def delete_knowledge_base(kb_id: str) -> None:
         db.execute(delete(Chunk).where(Chunk.kb_id == kb_id))
         db.execute(delete(Document).where(Document.kb_id == kb_id))
         auth.forget_resource(db, RESOURCE_TYPE, kb_id)  # 授权和密钥范围记录
+        if purge_by:
+            purged = purge_snippets(db, kb_id=kb_id)
+            log_operation(
+                db,
+                purge_by,
+                "kb.purge_retrieval",
+                "knowledge_base",
+                kb_id,
+                kb_id=kb_id,
+                detail={"name": kb.name, "rows": purged},
+            )
         db.delete(kb)
         db.commit()
         logger.info("知识库 %s 已删除：文档 %s 个，文件 %s 个", kb_id, documents, removed_files)
