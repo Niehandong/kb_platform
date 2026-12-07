@@ -930,3 +930,23 @@ frontend/src/
 
 迁移 `3c5e0a7d9b21` 把旧表的数据搬到通用表：`kb_grant` 全部转为 `resource_grant`（类型 kb），`api_key_kb` 转为 `api_key_scope`，被取消建库权限的个人账号转为 `account_capability` 中的 `kb.create = false`。可以降级回上一版本。
 
+
+## 16. 模型连接改造与重排序（2026-12-04 确定）
+
+### 16.1 目标
+
+- 可以建多个模型连接（OpenAI 兼容接口）。每个连接有「测试连通性」和「获取模型列表」。
+- 获取模型列表时，平台读取 `/models`，并逐个试调识别类型（embedding 返回维度；rerank 能按查询给文档打分），列出连接里的全部模型；管理员勾选要用的模型添加，类型按识别结果预选，可以手动改。添加时按所选类型再试调一次，确认能用。
+- 每个连接里可以自由添加 embedding 模型和 rerank 模型。
+- rerank 接入检索：知识库可以选一个 rerank 模型；检索时先召回候选，再用 rerank 模型重新排序。
+
+### 16.2 决定
+
+- 表 `embedding_model` 改名为 `provider_model`，增加 `model_type`（embedding / rerank），`dim` 只对 embedding 有意义（rerank 为空）。「默认模型」只用于新建知识库时预选 embedding 模型。
+- 不再自动把识别出的模型全部加进来；获取模型列表只返回清单并更新已添加模型的状态（连接里已没有的标为下线）。
+- rerank 接口：`POST {连接地址}/rerank`，请求 `{model, query, documents, top_n}`，返回 `results[].index / relevance_score`（Cohere / Jina / Xinference 通用格式）。
+- 知识库新增 `rerank_model_id`（可空）。修改它不需要重建索引。
+- 检索请求新增 `rerank`（默认 true）：参与检索的知识库设置了 rerank 模型时，先按原方式合并出候选（`max(top_k × 3, 30)` 条，最多 100 条），再重排序取前 `top_k`。
+  - 候选全部来自同一个 rerank 模型的知识库：按 rerank 分数排序，`score_type = rerank`。
+  - 来自使用不同 rerank 模型（或没有设置）的知识库：各组分别排序后按名次融合，`score_type = rrf`（与不同向量模型的处理一致）。
+  - rerank 调用失败时不让检索失败：返回未重排序的结果，`reranked = false`，并在 `warnings` 中说明。

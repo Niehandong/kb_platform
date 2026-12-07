@@ -19,7 +19,7 @@ from app.kb.models import (
     KnowledgeBase,
     RetrievalLog,
 )
-from app.modelhub.models import EmbeddingModel, ModelProvider
+from app.modelhub.models import ModelProvider, ProviderModel
 from app.ops.recovery import GRACE, requeue
 from app.registry import StatusItem
 
@@ -42,12 +42,12 @@ def on_startup() -> None:
             return
         for kb in orphans:
             model = db.scalar(
-                select(EmbeddingModel).where(
-                    EmbeddingModel.provider_id == provider.id, EmbeddingModel.name == kb.embedding_model
+                select(ProviderModel).where(
+                    ProviderModel.provider_id == provider.id, ProviderModel.name == kb.embedding_model
                 )
             )
             if model is None:
-                model = EmbeddingModel(provider_id=provider.id, name=kb.embedding_model, dim=kb.embedding_dim)
+                model = ProviderModel(provider_id=provider.id, name=kb.embedding_model, dim=kb.embedding_dim)
                 db.add(model)
                 db.flush()
             kb.embedding_model_id = model.id
@@ -122,10 +122,10 @@ def daily() -> str:
 
 
 def model_usage(db: Session, model_ids: list[str]) -> dict[str, int]:
-    return dict(
-        db.execute(
-            select(KnowledgeBase.embedding_model_id, func.count())
-            .where(KnowledgeBase.embedding_model_id.in_(model_ids))
-            .group_by(KnowledgeBase.embedding_model_id)
-        ).all()
-    )
+    """各模型被多少个知识库使用：作为向量模型或重排序模型都算。"""
+    usage: dict[str, int] = {}
+    for column in (KnowledgeBase.embedding_model_id, KnowledgeBase.rerank_model_id):
+        rows = db.execute(select(column, func.count()).where(column.in_(model_ids)).group_by(column)).all()
+        for model_id, n in rows:
+            usage[model_id] = usage.get(model_id, 0) + n
+    return usage

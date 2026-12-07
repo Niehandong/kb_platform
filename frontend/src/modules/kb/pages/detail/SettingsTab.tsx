@@ -1,5 +1,5 @@
 import { Alert, App, Button, Checkbox, Divider, Form, Input, Select, Space } from "antd";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { canManage, errorText, http, Kb, modelLabel, SelectableModel } from "../../../../api";
 import ChunkConfigFields from "../../components/ChunkConfigFields";
@@ -11,6 +11,37 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
   const [models, setModels] = useState<SelectableModel[] | null>(null);
   const [target, setTarget] = useState<string | undefined>();
   const manage = canManage(kb.my_level);
+  const [rerankers, setRerankers] = useState<SelectableModel[] | null>(null);
+  const [rerankSaving, setRerankSaving] = useState(false);
+
+  useEffect(() => {
+    if (!manage) return;
+    http
+      .get<SelectableModel[]>("/rerank-models")
+      .then((r) => setRerankers(r.data))
+      .catch(() => setRerankers([]));
+  }, [manage]);
+
+  const saveReranker = async (modelId: string | null) => {
+    setRerankSaving(true);
+    try {
+      await http.patch(`/knowledge-bases/${kb.id}`, { rerank_model_id: modelId });
+      message.success(modelId ? "已设置重排序模型，立即生效" : "已关闭重排序");
+      onChanged();
+    } catch (e) {
+      message.error(errorText(e));
+    } finally {
+      setRerankSaving(false);
+    }
+  };
+
+  // 当前选用的重排序模型不在可选列表里（停用、下线）时也要能显示出来
+  const rerankOptions = [
+    ...(rerankers ?? []).map((m) => ({ value: m.id, label: modelLabel(m) })),
+    ...(kb.rerank_model_id && !(rerankers ?? []).some((m) => m.id === kb.rerank_model_id)
+      ? [{ value: kb.rerank_model_id, label: `${kb.rerank_model ?? "已移除的模型"}（当前不可用）` }]
+      : []),
+  ];
 
   const save = async (values: Record<string, unknown>) => {
     setSaving(true);
@@ -162,6 +193,26 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
               </Button>
             </Space.Compact>
           </Space>
+          <Divider orientation="left" plain>
+            重排序
+          </Divider>
+          <p className="muted">
+            设置后，检索时先多召回一些候选，再用重排序模型按与问题的相关程度重新排序，通常能让最相关的内容排在前面。
+            修改后立即生效，不需要重建索引；重排序模型暂时不可用时，检索照常返回未重排序的结果。
+          </p>
+          {kb.rerank_problem && kb.rerank_model_id && (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={`${kb.rerank_problem}，检索时不会重排序。`} />
+          )}
+          <Select
+            style={{ width: "100%" }}
+            allowClear
+            placeholder={rerankers?.length === 0 ? "还没有可用的重排序模型，请平台管理员在「模型」中添加" : "不重排序"}
+            value={kb.rerank_model_id ?? undefined}
+            loading={rerankers === null || rerankSaving}
+            disabled={rerankSaving}
+            options={rerankOptions}
+            onChange={(v?: string) => void saveReranker(v ?? null)}
+          />
           <Divider orientation="left" plain>
             删除
           </Divider>

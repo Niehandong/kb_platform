@@ -24,11 +24,15 @@ from app.kb.models import KB_DELETING, KB_REBUILDING, KnowledgeBase, RetrievalLo
 from app.kb.permissions import RESOURCE_TYPE
 from app.kb.retrieval.schemas import MAX_KBS, SearchFilter, SearchHit, SearchIn, SearchOut, SkippedKb
 from app.modelhub.embedding import EmbeddingError, ModelSpec, embed_query
+from app.modelhub.models import TYPE_RERANK
+from app.modelhub.rerank import rerank
 from app.modelhub.service import model_problem, spec_for
 
 logger = logging.getLogger(__name__)
 
 RRF_K = 60
+# 重排序前最多召回的候选数；重排序接口按候选数计费、耗时，过多意义不大
+RERANK_MAX_CANDIDATES = 100
 # 查询向量缓存：同一个模型、同一句查询在这段时间内不再调用向量接口。
 # 网关对向量接口有频率限制，应用常会重复问相同的问题（或先后用不同方式检索同一句话）。
 QUERY_CACHE_SECONDS = 24 * 3600
@@ -220,12 +224,15 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
             logger.warning("查询文本向量化失败：%s", exc)
             raise AppError(503, "EMBEDDING_UNAVAILABLE", "向量模型服务暂时不可用，可改用关键字检索") from exc
 
+    rerankers = {kb.id: kb.rerank_model_id for kb in kbs if kb.rerank_model_id} if body.rerank else {}
+    # 要重排序时多召回一些候选，让重排序有挑选余地
+    want = rerank_pool_size(body.top_k) if rerankers else body.top_k
     expr = build_filter(body.filter)
     keyword = tokenize_for_search(body.query)
     try:
         per_kb = list(
             _pool.map(
-                lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr),  # type: ignore[arg-type]
+                lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr, want),  # type: ignore[arg-type]
                 kbs,
             )
         )
@@ -236,15 +243,58 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
     if body.mode == "vector" and body.score_threshold is not None:
         # 各库的余弦分数来自各自的模型，阈值在各库内、合并之前生效
         per_kb = [r._replace(dense=[h for h in r.dense if h.score >= body.score_threshold]) for r in per_kb]
-    hits, score_type = merge(per_kb, body.mode, body.top_k)
+    hits, score_type = merge(per_kb, body.mode, want)
+    warnings: list[str] = []
+    reranked = False
+    if rerankers and hits:
+        try:
+            hits, score_type = rerank_hits(db, body.query, hits, rerankers, body.top_k)
+            reranked = True
+        except EmbeddingError as exc:
+            logger.warning("重排序失败，返回未重排序的结果：%s", exc)
+            warnings.append(f"重排序模型暂时不可用，本次结果没有重排序（{exc}）")
     return SearchOut(
         mode=body.mode,
         score_type=score_type,
+        reranked=reranked,
         took_ms=0,
-        results=hits,
+        results=hits[: body.top_k],
         kb_ids=kb_ids,
         skipped=skipped,  # type: ignore[arg-type]
+        warnings=warnings,
     )
+
+
+def rerank_pool_size(top_k: int) -> int:
+    """重排序前召回的候选数：取多一些，让重排序有挑选余地，但不超过 RERANK_MAX_CANDIDATES。"""
+    return min(max(top_k * 3, 30), RERANK_MAX_CANDIDATES)
+
+
+def rerank_hits(
+    db: Session, query: str, hits: list[SearchHit], rerankers: dict[str, str], top_k: int
+) -> tuple[list[SearchHit], str]:
+    """用各知识库的重排序模型给候选重新排序，返回（结果，分数类型）。
+
+    候选按所属知识库的重排序模型分组（没设置的知识库单独一组，保持原顺序）。只有一组且设置了模型时，
+    按重排序分数排序（rerank）；有多组时各组分数不能直接比较，各组排好后按名次融合（rrf）。
+    任何一组调用失败都抛出 EmbeddingError，由调用方退回未重排序的结果。
+    """
+    groups: dict[str | None, list[SearchHit]] = {}
+    for hit in hits:
+        groups.setdefault(rerankers.get(hit.kb_id), []).append(hit)
+
+    def run(model_id: str | None, group: list[SearchHit]) -> list[SearchHit]:
+        if model_id is None:
+            return group
+        spec = spec_for(db, model_id, TYPE_RERANK)
+        scores = rerank(query, [h.content for h in group], spec)
+        ranked = sorted(zip(scores, group, strict=True), key=lambda pair: pair[0], reverse=True)
+        return [h.model_copy(update={"score": score}) for score, h in ranked]
+
+    ordered = [run(model_id, group) for model_id, group in groups.items()]
+    if len(ordered) == 1 and next(iter(groups)) is not None:
+        return ordered[0][:top_k], "rerank"
+    return _rrf(ordered, top_k), "rrf"
 
 
 def _cache_key(text: str, spec: ModelSpec) -> str:
@@ -278,11 +328,11 @@ class KbHits(NamedTuple):
 
 
 def _search_one(
-    kb: KnowledgeBase, body: SearchIn, vector: list[float] | None, keyword: str, expr: str
+    kb: KnowledgeBase, body: SearchIn, vector: list[float] | None, keyword: str, expr: str, want: int
 ) -> KbHits:
     client = get_milvus()
-    # 融合检索时每一路多取一些候选，合并后再截取 top_k
-    limit = body.top_k if body.mode != "hybrid" else max(body.top_k * 2, 20)
+    # 融合检索时每一路多取一些候选，合并后再截取
+    limit = want if body.mode != "hybrid" else min(max(want * 2, 20), RERANK_MAX_CANDIDATES * 2)
 
     def run(data: Any, field: str) -> list[SearchHit]:
         raw = client.search(

@@ -50,6 +50,10 @@ class SearchIn(BaseModel):
         default=None, ge=-1, le=1, description="只在 vector 模式下有效：丢弃余弦相似度低于该值的结果"
     )
     filter: SearchFilter | None = None
+    rerank: bool = Field(
+        default=True,
+        description="知识库设置了重排序模型时，先召回候选再用它重新排序；传 false 跳过重排序",
+    )
 
     @field_validator("query")
     @classmethod
@@ -85,15 +89,19 @@ class SkippedKb(BaseModel):
 
 class SearchOut(BaseModel):
     mode: str
-    score_type: Literal["cosine", "bm25", "rrf"] = Field(
-        description="score 的含义：cosine 余弦相似度；bm25 关键字相关度；rrf 按名次融合的分数。"
-        "只有 cosine 可以跨请求比较和设置阈值"
+    score_type: Literal["cosine", "bm25", "rrf", "rerank"] = Field(
+        description="score 的含义：cosine 余弦相似度；bm25 关键字相关度；rrf 按名次融合的分数；"
+        "rerank 重排序模型给出的相关度。cosine 和 rerank 可以跨请求比较"
     )
+    reranked: bool = Field(default=False, description="这次结果是否经过了重排序")
     took_ms: int
     results: list[SearchHit]
     kb_ids: list[str] = Field(default_factory=list, description="实际检索了哪些知识库")
     skipped: list[SkippedKb] = Field(
         default_factory=list, description="未指定知识库时，因暂时不能检索而跳过的知识库及原因"
+    )
+    warnings: list[str] = Field(
+        default_factory=list, description="不影响返回结果的问题，例如重排序模型暂时不可用、本次没有重排序"
     )
 
 

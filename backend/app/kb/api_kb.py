@@ -33,7 +33,7 @@ from app.kb.models import (
 )
 from app.kb.permissions import CAPABILITY_CREATE, RESOURCE_TYPE
 from app.kb.schemas import GrantIn, GrantOut, KbCreateIn, KbOut, KbUpdateIn, SwitchModelIn
-from app.modelhub.models import EmbeddingModel, ModelProvider
+from app.modelhub.models import TYPE_RERANK, ModelProvider, ProviderModel
 from app.modelhub.service import default_model, model_problem, selectable_models
 
 logger = logging.getLogger(__name__)
@@ -50,8 +50,10 @@ def get_kb(db: Session, account: Account, kb_id: str, required: str) -> tuple[Kn
 
 
 def _out(db: Session, kb: KnowledgeBase, level: str, document_count: int) -> KbOut:
-    model = db.get(EmbeddingModel, kb.embedding_model_id) if kb.embedding_model_id else None
+    model = db.get(ProviderModel, kb.embedding_model_id) if kb.embedding_model_id else None
     provider = db.get(ModelProvider, model.provider_id) if model else None
+    reranker = db.get(ProviderModel, kb.rerank_model_id) if kb.rerank_model_id else None
+    rerank_provider = db.get(ModelProvider, reranker.provider_id) if reranker else None
     return KbOut(
         id=kb.id,
         name=kb.name,
@@ -63,6 +65,10 @@ def _out(db: Session, kb: KnowledgeBase, level: str, document_count: int) -> KbO
         embedding_dim=kb.embedding_dim,
         embedding_provider=provider.name if provider else None,
         model_problem=model_problem(db, kb.embedding_model_id),
+        rerank_model_id=kb.rerank_model_id,
+        rerank_model=reranker.name if reranker else None,
+        rerank_provider=rerank_provider.name if rerank_provider else None,
+        rerank_problem=model_problem(db, kb.rerank_model_id, TYPE_RERANK) if kb.rerank_model_id else None,
         chunk_config=kb.chunk_config,
         my_level=level,  # type: ignore[arg-type]
         document_count=document_count,
@@ -71,7 +77,7 @@ def _out(db: Session, kb: KnowledgeBase, level: str, document_count: int) -> KbO
     )
 
 
-def _pick_model(db: Session, model_id: str | None) -> EmbeddingModel:
+def _pick_model(db: Session, model_id: str | None) -> ProviderModel:
     """建库或更换模型时选的模型：必须是当前可选的。"""
     if model_id is None:
         model = default_model(db)
@@ -81,6 +87,16 @@ def _pick_model(db: Session, model_id: str | None) -> EmbeddingModel:
     selectable = {m.id: m for m, _ in selectable_models(db)}
     if model_id not in selectable:
         raise AppError(400, "MODEL_UNAVAILABLE", "这个向量模型不存在、已停用或暂时不可用，请重新选择")
+    return selectable[model_id]
+
+
+def _pick_reranker(db: Session, model_id: str | None) -> ProviderModel | None:
+    """知识库选的重排序模型：必须是当前可选的；None 表示不重排序。"""
+    if model_id is None:
+        return None
+    selectable = {m.id: m for m, _ in selectable_models(db, TYPE_RERANK)}
+    if model_id not in selectable:
+        raise AppError(400, "MODEL_UNAVAILABLE", "这个重排序模型不存在、已停用或暂时不可用，请重新选择")
     return selectable[model_id]
 
 
@@ -110,6 +126,7 @@ def list_kbs(account: CurrentAccount, db: Db) -> list[KbOut]:
 def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
     auth.require_capability(db, account, CAPABILITY_CREATE, "你没有创建知识库的权限，请联系平台管理员开通")
     model = _pick_model(db, body.embedding_model_id)
+    reranker = _pick_reranker(db, body.rerank_model_id)
     kb_id = new_id()
     kb = KnowledgeBase(
         id=kb_id,
@@ -120,6 +137,7 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         embedding_model_id=model.id,
         embedding_model=model.name,
         embedding_dim=model.dim,
+        rerank_model_id=reranker.id if reranker else None,
         chunk_config=body.chunk_config.model_dump(),
         status=KB_ACTIVE,
         created_by=account.id,
@@ -165,12 +183,16 @@ def get_kb_detail(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     "/knowledge-bases/{kb_id}",
     response_model=KbOut,
     summary="修改知识库",
-    description="修改默认切分设置需要「编辑」权限；修改名称、描述、是否公开需要「管理」权限。",
+    description="修改默认切分设置需要「编辑」权限；修改名称、描述、是否公开、重排序模型需要「管理」权限。",
 )
 def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> KbOut:
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
-    needs_manage = any(name in changes for name in ("name", "description", "is_public"))
+    if "rerank_model_id" in body.model_fields_set:
+        changes["rerank_model_id"] = body.rerank_model_id
+    needs_manage = any(name in changes for name in ("name", "description", "is_public", "rerank_model_id"))
     kb, level = get_kb(db, account, kb_id, LEVEL_MANAGE if needs_manage else LEVEL_EDIT)
+    if changes.get("rerank_model_id") and changes["rerank_model_id"] != kb.rerank_model_id:
+        _pick_reranker(db, changes["rerank_model_id"])
     before = {name: getattr(kb, name) for name in changes}
     for name, value in changes.items():
         setattr(kb, name, value.strip() if isinstance(value, str) else value)

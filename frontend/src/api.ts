@@ -104,6 +104,11 @@ export interface Kb {
   embedding_dim: number;
   embedding_provider: string | null;
   model_problem: string | null;
+  /** 检索时用来重排序的模型；为空表示不重排序 */
+  rerank_model_id: string | null;
+  rerank_model: string | null;
+  rerank_provider: string | null;
+  rerank_problem: string | null;
   chunk_config: ChunkConfig;
   my_level: Level;
   document_count: number;
@@ -111,20 +116,26 @@ export interface Kb {
   created_at: string;
 }
 
-/** 建库或更换模型时可选的向量模型 */
+export type ModelType = "embedding" | "rerank";
+export const modelTypeLabel: Record<ModelType, string> = { embedding: "向量模型", rerank: "重排序模型" };
+
+/** 建库、更换模型、设置重排序时可选的模型 */
 export interface SelectableModel {
   id: string;
   name: string;
-  dim: number;
+  /** 向量维度；重排序模型为空 */
+  dim: number | null;
   provider_name: string;
   is_default: boolean;
 }
 
-export interface EmbeddingModelInfo {
+/** 连接下添加的模型 */
+export interface ProviderModel {
   id: string;
   provider_id: string;
   name: string;
-  dim: number;
+  model_type: ModelType;
+  dim: number | null;
   status: "available" | "offline";
   enabled: boolean;
   is_default: boolean;
@@ -141,20 +152,55 @@ export interface ModelProvider {
   enabled: boolean;
   last_checked_at: string | null;
   last_check_error: string | null;
-  models: EmbeddingModelInfo[];
+  models: ProviderModel[];
   created_at: string;
 }
 
-export interface DetectResult {
-  total_models: number;
-  embedding_models: string[];
-  added: string[];
-  dim_changed: string[];
-  offline: string[];
+/** 测试连接时，逐个试调已添加模型的结果 */
+export interface ModelCheck {
+  model_id: string;
+  name: string;
+  model_type: ModelType;
+  ok: boolean;
+  took_ms: number;
+  dim: number | null;
+  error: string | null;
+}
+
+export interface TestResult {
+  ok: boolean;
+  took_ms: number;
+  /** 接口返回的模型数 */
+  model_count: number;
+  error: string | null;
+  /** 测试已保存的连接时才有：它下面已添加模型的试调结果 */
+  models: ModelCheck[];
+}
+
+/** 获取模型列表时连接里的一个模型 */
+export interface DiscoveredModel {
+  name: string;
+  /** 试调识别出的类型；都调不通（如对话模型）时为空 */
+  detected_type: ModelType | null;
+  dim: number | null;
+  /** 已经添加过时的模型编号 */
+  added_model_id: string | null;
+  added_type: ModelType | null;
+}
+
+export interface DiscoverResult {
+  models: DiscoveredModel[];
   provider: ModelProvider;
 }
 
-export const modelLabel = (m: SelectableModel) => `${m.name}（${m.dim} 维，${m.provider_name}）`;
+export interface AddModelsResult {
+  added: string[];
+  failed: { name: string; reason: string }[];
+  provider: ModelProvider;
+}
+
+export const modelLabel = (m: SelectableModel) =>
+  m.dim ? `${m.name}（${m.dim} 维，${m.provider_name}）` : `${m.name}（${m.provider_name}）`;
 
 export type DocStatus = "parsing" | "pending_confirm" | "embedding" | "ready" | "failed";
 
@@ -216,9 +262,13 @@ export interface SearchHit {
 
 export interface SearchResult {
   mode: string;
-  score_type: "cosine" | "bm25" | "rrf";
+  score_type: "cosine" | "bm25" | "rrf" | "rerank";
+  /** 这次结果是否经过了重排序 */
+  reranked: boolean;
   took_ms: number;
   results: SearchHit[];
+  /** 不影响结果的问题，如重排序模型暂时不可用 */
+  warnings: string[];
 }
 
 export interface ApiKey {

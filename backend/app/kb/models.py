@@ -26,9 +26,14 @@ class KnowledgeBase(Base, TimestampMixin):
         String(64), unique=True, comment="对应的 Milvus 集合名，格式 kb_<主键>"
     )
     embedding_model_id: Mapped[str | None] = mapped_column(
-        ForeignKey("embedding_model.id"),
+        ForeignKey("provider_model.id"),
         index=True,
         comment="这个知识库使用的向量模型；入库、切片修改、检索都用它。更换后需重建索引",
+    )
+    rerank_model_id: Mapped[str | None] = mapped_column(
+        ForeignKey("provider_model.id"),
+        index=True,
+        comment="检索时用来重排序的 rerank 模型；为空表示不重排序。修改后立即生效，不需要重建索引",
     )
     embedding_model: Mapped[str] = mapped_column(
         String(128), comment="向量模型名（冗余保存，便于显示和排查）"

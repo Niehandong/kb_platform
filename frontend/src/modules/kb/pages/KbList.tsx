@@ -14,6 +14,7 @@ export default function KbList() {
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [models, setModels] = useState<SelectableModel[]>([]);
+  const [rerankers, setRerankers] = useState<SelectableModel[]>([]);
   const [form] = Form.useForm();
   const mayCreate = Boolean(account?.capabilities["kb.create"]);
 
@@ -29,7 +30,12 @@ export default function KbList() {
 
   const openCreate = async () => {
     try {
-      setModels((await http.get<SelectableModel[]>("/embedding-models")).data);
+      const [embed, rerank] = await Promise.all([
+        http.get<SelectableModel[]>("/embedding-models"),
+        http.get<SelectableModel[]>("/rerank-models"),
+      ]);
+      setModels(embed.data);
+      setRerankers(rerank.data);
     } catch (e) {
       message.error(errorText(e));
     }
@@ -143,6 +149,18 @@ export default function KbList() {
             extra="这个知识库的入库和检索都用它。之后可以在设置里更换，更换时会重建索引。"
           >
             <Select options={models.map((m) => ({ value: m.id, label: modelLabel(m) }))} />
+          </Form.Item>
+          <Form.Item
+            label="重排序模型"
+            name="rerank_model_id"
+            extra="可选。检索时用它给候选结果重新排序，通常能让最相关的内容排在前面；之后可以在设置里随时修改。"
+          >
+            <Select
+              allowClear
+              placeholder={rerankers.length ? "不重排序" : "平台还没有重排序模型"}
+              disabled={rerankers.length === 0}
+              options={rerankers.map((m) => ({ value: m.id, label: modelLabel(m) }))}
+            />
           </Form.Item>
           <p className="muted" style={{ margin: "0 0 8px" }}>
             默认切分设置（上传每份文档时还可以单独改）

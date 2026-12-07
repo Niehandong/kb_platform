@@ -1,4 +1,4 @@
-import { Alert, App, Button, Empty, Form, Input, InputNumber, Radio, Select, Space, Tag } from "antd";
+import { Alert, App, Button, Empty, Form, Input, InputNumber, Radio, Select, Space, Switch, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { errorText, http, Kb, SearchResult } from "../../../api";
@@ -7,6 +7,7 @@ const SCORE_TEXT: Record<string, string> = {
   cosine: "分数是余弦相似度，越接近 1 越相似，可以跨次比较。",
   bm25: "分数是关键字相关度，只能在这一次结果内比较大小。",
   rrf: "分数是按名次融合得到的，只表示先后顺序，数值本身没有意义。",
+  rerank: "分数是重排序模型给出的相关度，越高越相关。",
 };
 
 export default function RecallTest() {
@@ -48,12 +49,13 @@ export default function RecallTest() {
         <div>
           <h1>召回测试</h1>
           <p>
-            输入一个问题，看知识库会返回哪些切片。应用调用召回接口时拿到的就是这些结果；平台不做重排序，排序和取舍由应用自己决定。
+            输入一个问题，看知识库会返回哪些切片。应用调用召回接口时拿到的就是这些结果。
+            知识库设置了重排序模型时，会先多召回一些候选，再按重排序模型给出的相关度排序。
           </p>
         </div>
       </div>
 
-      <Form form={form} layout="vertical" onFinish={submit} initialValues={{ mode: "hybrid", top_k: 10 }}>
+      <Form form={form} layout="vertical" onFinish={submit} initialValues={{ mode: "hybrid", top_k: 10, rerank: true }}>
         <Form.Item label="知识库" name="kb_ids" rules={[{ required: true, message: "请至少选择一个知识库" }]}>
           <Select
             mode="multiple"
@@ -79,6 +81,14 @@ export default function RecallTest() {
           <Form.Item label="返回条数" name="top_k">
             <InputNumber min={1} max={50} />
           </Form.Item>
+          <Form.Item
+            label="重排序"
+            name="rerank"
+            valuePropName="checked"
+            tooltip="只对设置了重排序模型的知识库生效；关掉可以对比重排序前后的差别"
+          >
+            <Switch />
+          </Form.Item>
         </Space>
         <div>
           <Button type="primary" htmlType="submit" loading={busy}>
@@ -91,7 +101,15 @@ export default function RecallTest() {
         {error && <Alert type="error" showIcon message={error} />}
         {result && (
           <>
+            {result.warnings.map((w) => (
+              <Alert key={w} type="warning" showIcon message={w} style={{ marginBottom: 12 }} />
+            ))}
             <p className="muted">
+              {result.reranked && (
+                <Tag color="purple" style={{ marginRight: 8 }}>
+                  已重排序
+                </Tag>
+              )}
               返回 <span className="num">{result.results.length}</span> 条，用时 <span className="num">{result.took_ms}</span>{" "}
               毫秒。{SCORE_TEXT[result.score_type]}
             </p>

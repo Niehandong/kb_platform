@@ -19,6 +19,9 @@ class KbCreateIn(BaseModel):
         default=None,
         description="这个知识库使用的向量模型，从 GET /embedding-models 中选；不传则用平台的默认模型",
     )
+    rerank_model_id: str | None = Field(
+        default=None, description="检索时用来重排序的模型，从 GET /rerank-models 中选；不传表示不重排序"
+    )
 
 
 class KbUpdateIn(BaseModel):
@@ -26,6 +29,9 @@ class KbUpdateIn(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     is_public: bool | None = None
     chunk_config: ChunkConfig | None = None
+    rerank_model_id: str | None = Field(
+        default=None, description="传 null 表示不再重排序；不传表示不修改。修改需要「管理」权限，立即生效"
+    )
 
 
 class KbOut(BaseModel):
@@ -39,6 +45,10 @@ class KbOut(BaseModel):
     embedding_dim: int
     embedding_provider: str | None = Field(description="向量模型所在的模型连接名称")
     model_problem: str | None = Field(description="向量模型暂时不能调用的原因；能用时为空。不能用时无法入库和做向量检索")
+    rerank_model_id: str | None = Field(description="重排序模型；为空表示不重排序")
+    rerank_model: str | None = Field(description="重排序模型名")
+    rerank_provider: str | None = Field(description="重排序模型所在的模型连接名称")
+    rerank_problem: str | None = Field(description="设置了重排序模型但暂时不能调用的原因；此时检索不重排序")
     chunk_config: dict[str, Any]
     my_level: Level = Field(description="当前账号在这个知识库上的权限档位")
     document_count: int

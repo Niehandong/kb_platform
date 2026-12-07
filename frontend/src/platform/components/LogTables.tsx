@@ -18,9 +18,11 @@ interface OperationLog {
 const ACTION_TEXT: Record<string, string> = {
   "model.provider_create": "添加模型连接",
   "model.provider_update": "修改模型连接",
-  "model.provider_detect": "检测模型列表",
+  "model.provider_detect": "获取模型列表",
+  "model.add": "添加模型",
+  "model.remove": "移除模型",
   "model.provider_delete": "删除模型连接",
-  "model.update": "修改向量模型",
+  "model.update": "修改模型设置",
   "system.recover": "恢复中断的任务",
   ...moduleLabels.actions,
 };
