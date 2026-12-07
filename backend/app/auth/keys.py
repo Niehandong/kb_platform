@@ -26,6 +26,14 @@ MAX_SCOPE_ITEMS = 200
 Scopes = dict[str, list[str]]
 
 
+def key_names(db: Session, key_ids: set[str | None]) -> dict[str, str]:
+    """密钥编号到名称，给日志等处显示用；已删除的密钥不出现。"""
+    ids = [k for k in key_ids if k]
+    if not ids:
+        return {}
+    return dict(db.execute(select(ApiKey.id, ApiKey.name).where(ApiKey.id.in_(ids))).all())
+
+
 def list_keys(db: Session, account_id: str) -> list[KeyOut]:
     keys = list(
         db.scalars(select(ApiKey).where(ApiKey.account_id == account_id).order_by(ApiKey.created_at.desc()))

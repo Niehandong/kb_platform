@@ -5,6 +5,7 @@
 - 授权记录：granted_levels 给模块实现自己的权限规则用；put_grant / remove_grant / list_grants 管理授权
 - 能力：require_capability 判断账号能不能做某类事（例如创建知识库）
 - 资源删除时调用 forget_resource
+- 显示：key_names 查密钥名称
 """
 
 from app.auth.access import LEVEL_NAMES, has_level, levels, require_level, resource_names
@@ -20,6 +21,7 @@ from app.auth.grants import (
     remove_grant,
     subject_names,
 )
+from app.auth.keys import key_names
 from app.auth.models import (
     LEVEL_EDIT,
     LEVEL_MANAGE,
@@ -52,6 +54,7 @@ __all__ = [
     "has_capability",
     "has_level",
     "higher",
+    "key_names",
     "levels",
     "list_grants",
     "put_grant",
