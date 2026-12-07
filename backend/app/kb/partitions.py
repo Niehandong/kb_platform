@@ -134,6 +134,21 @@ def ensure_partitions(conn: Connection, since: date | None = None, months_ahead:
     return created
 
 
+def adopt_default_rows(conn: Connection) -> list[str]:
+    """兜底分区里有数据时（例如时钟不准写入了没有分区的月份），为这些月份建分区并把数据移过去。返回新建的分区名。"""
+    created = []
+    for table in TABLES:
+        moments = conn.scalars(
+            text(f"SELECT DISTINCT date_trunc('month', created_at AT TIME ZONE '{TZ.key}') FROM {default_name(table)}")
+        ).all()
+        for moment in moments:
+            month = date(moment.year, moment.month, 1)
+            for t in TABLES:
+                if create_month(conn, t, month):
+                    created.append(partition_name(t, month))
+    return created
+
+
 def drop_expired(conn: Connection, keep_days: int | None, now: datetime | None = None) -> list[str]:
     """删除整个月份都早于保留期限的分区，三张表同步处理。keep_days 为空表示永久保存，什么都不删。"""
     if not keep_days:
@@ -148,3 +163,11 @@ def drop_expired(conn: Connection, keep_days: int | None, now: datetime | None =
                 conn.execute(text(f"DROP TABLE {name}"))
                 dropped.append(name)
     return dropped
+
+
+def health(conn: Connection, now: datetime | None = None) -> tuple[list[str], list[str]]:
+    """巡检用（设计文档 17.9 节）：返回（缺少下月分区的表，DEFAULT 分区里有数据的表）。"""
+    next_month = add_months(month_of(now), 1)
+    missing = [t for t in TABLES if next_month not in existing_months(conn, t)]
+    crowded = [t for t in TABLES if conn.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {default_name(t)})"))]
+    return missing, crowded

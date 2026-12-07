@@ -1,7 +1,7 @@
 """知识库模块登记给平台的回调：启动补数据、中断恢复、运行状态、每日维护、模型占用。"""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.kb import partitions
 from app.kb.ingest import tasks
 from app.kb.models import (
+    DETAIL_MISSING,
     DOC_EMBEDDING,
     DOC_FAILED,
     DOC_PARSING,
@@ -18,6 +19,7 @@ from app.kb.models import (
     KB_REBUILDING,
     Document,
     KnowledgeBase,
+    RetrievalLog,
 )
 from app.modelhub.models import ModelProvider, ProviderModel
 from app.ops.recovery import GRACE, requeue
@@ -105,13 +107,34 @@ def status(db: Session) -> tuple[list[StatusItem], list[str]]:
         StatusItem("重建失败的知识库", failed_rebuilds),
     ]
     warnings = [f"{failed_rebuilds} 个知识库重建索引失败，期间不能检索"] if failed_rebuilds else []
+
+    # 检索记录（设计文档 17.9 节）
+    missing_details = (
+        db.scalar(
+            select(func.count())
+            .select_from(RetrievalLog)
+            .where(
+                RetrievalLog.created_at >= datetime.now(UTC) - timedelta(hours=24),
+                RetrievalLog.detail_status == DETAIL_MISSING,
+            )
+        )
+        or 0
+    )
+    items.append(StatusItem("近 24 小时检索过程保存失败", missing_details))
+    if missing_details:
+        warnings.append(f"近 24 小时有 {missing_details} 次检索的过程详情保存失败，原因见运行日志")
+    no_next, crowded = partitions.health(db.connection())
+    if no_next:
+        warnings.append(f"检索记录缺少下个月的分区（{', '.join(no_next)}），每日维护可能没有正常执行")
+    if crowded:
+        warnings.append(f"检索记录的兜底分区里有数据（{', '.join(crowded)}），每日维护会把它们移到月份分区")
     return items, warnings
 
 
 def maintain_retrieval_partitions() -> tuple[list[str], list[str]]:
     """补建检索记录的分区，并按保留天数删除过期的整月分区。返回（新建的，删除的）分区名。"""
     with engine.begin() as conn:
-        created = partitions.ensure_partitions(conn)
+        created = partitions.ensure_partitions(conn) + partitions.adopt_default_rows(conn)
         dropped = partitions.drop_expired(conn, get_settings().RETRIEVAL_LOG_KEEP_DAYS)
     return created, dropped
 
