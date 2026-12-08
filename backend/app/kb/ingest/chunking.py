@@ -151,31 +151,43 @@ def split_text(text: str, separator: str, max_length: int, overlap: int = 0) -> 
 
 
 def split_long(text: str, size: int, overlap: int = 0) -> list[str]:
-    """把过长的文字切成不超过 size 的若干段，尽量在句子边界断开。"""
+    """把过长的文字切成不超过 size 的若干段。
+
+    以整行为单位打包，表格行、列表项不会被切开；一行本身超长时才在这行里按句子切，
+    一句也超长时只能硬切。相邻两段的重叠只取前一段末尾的整行或整句，不从词语中间开始。
+    """
     if len(text) <= size:
         return [text]
-    sentences: list[str] = []
-    for sentence in (s for s in _SENTENCE_SPLIT.split(text) if s):
-        # 单个句子本身就超长时只能硬切
-        sentences.extend(sentence[i : i + size] for i in range(0, len(sentence), size))
+    units: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if len(line) <= size:
+            units.append(line)
+            continue
+        for sentence in (x for x in _SENTENCE_SPLIT.split(line) if x):
+            units.extend(sentence[i : i + size] for i in range(0, len(sentence), size))
 
-    pieces: list[str] = []
-    current = ""
-    for sentence in sentences:
-        if current and len(current) + len(sentence) > size:
+    pieces: list[list[str]] = []
+    current: list[str] = []
+    length = 0
+    for unit in units:
+        if current and length + len(unit) > size:
             pieces.append(current)
-            tail = _tail(current, overlap)
-            current = tail if len(tail) + len(sentence) <= size else ""
-        current += sentence
-    if current.strip():
+            current = _tail_units(current, overlap, size - len(unit))
+            length = sum(len(u) for u in current)
+        current.append(unit)
+        length += len(unit)
+    if current:
         pieces.append(current)
-    return [p.strip() for p in pieces if p.strip()]
+    return [p for p in ("".join(units).strip() for units in pieces) if p]
 
 
-def _tail(text: str, overlap: int) -> str:
-    """取文字末尾约 overlap 个字作为下一片的开头，尽量从一行或一句的开头取起。"""
-    if overlap <= 0 or not text:
-        return ""
-    tail = text[-overlap:]
-    match = re.search(r"[。！？\n]", tail[:-1])
-    return tail[match.end() :] if match else tail
+def _tail_units(units: list[str], overlap: int, room: int) -> list[str]:
+    """前一段末尾不超过 overlap 字的整行或整句，作为下一段的开头；还要给下一个单元留出 room 的空间。"""
+    tail: list[str] = []
+    length = 0
+    for unit in reversed(units):
+        if length + len(unit) > min(overlap, room) or not unit.strip():
+            break
+        tail.insert(0, unit)
+        length += len(unit)
+    return tail
