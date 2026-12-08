@@ -141,7 +141,8 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
       "seq": 0,
       "content": "## query：200W红外划线机中转台尺寸偏小导致卡料，该如何排查处理？\n answer：…",
       "score": 0.9312,
-      "metadata": {"heading_path": null, "page": null, "tags": {"产品线": "划线机"}}
+      "metadata": {"tags": {"产品线": "划线机"}},
+      "matched_children": []
     }
   ],
   "kb_ids": ["3f2a…"],
@@ -153,11 +154,10 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 | 字段 | 说明 |
 |---|---|
 | `retrieval_id` | 这次检索的编号。把它记在自己的日志里，排查「为什么没搜到」时交给知识库管理者，可以在平台上看到这次检索的完整过程 |
-| `content` | 切片原文 |
+| `content` | 切片原文。父子分段的知识库里是整个父段 |
 | `seq` | 切片在文档中的序号，从 0 开始 |
-| `metadata.heading_path` | 所在章节的标题路径，如「3. 软件 > 3.1 使用说明」；没有则为空 |
-| `metadata.page` | 所在页码，只有 PDF 有 |
-| `metadata.tags` | 文档上传时填写的标签 |
+| `metadata.tags` | 文档上传时填写的标签。2026-12-08 之前切分的切片还可能带 `heading_path`（章节标题路径）、`page`（页码），新切的不再有 |
+| `matched_children` | 父子分段的知识库：这次命中了父段里的哪几个子段，每项有 `chunk_id`、`seq`（在父段内的序号）、`content`、`score`，按分数从高到低。通用分段的知识库是空数组 |
 | `score_type` | 这次 `score` 的含义，见下表 |
 | `kb_ids` | 这次实际检索了哪些知识库 |
 | `reranked` | 这次结果是否经过重排序 |
@@ -170,6 +170,13 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 |---|---|---|
 | `rrf` | 知识库没有设置重排序模型 | 向量、关键字两路按名次融合得到，只表示先后顺序，数值本身没有意义 |
 | `rerank` | 经过重排序 | 重排序模型给出的相关度，越高越相关。同一个模型下可以跨请求比较 |
+
+### 两种切分方式
+
+知识库建库时选定切分方式，调用方不用关心，返回格式相同：
+
+- **通用分段**：每条结果是一个切片。
+- **父子分段**：文档先切成较长的父段，父段里再切出短的子段。检索时用子段匹配问题，返回整个父段作为上下文；同一个父段下的几个子段同时命中时只返回一条，`score` 取其中最高的，命中的子段列在 `matched_children` 里。「召回数量」按子段计，「返回数量」按父段计，重排序给父段打分。
 
 ### 返回多少条
 
@@ -192,9 +199,9 @@ curl "http://平台地址:8200/open/v1/knowledge-bases/3f2a…/chunks/9c1e…/ne
   -H "Authorization: Bearer $KB_KEY"
 ```
 
-返回 `before`、`chunk`、`after` 三部分，`before` 和 `after` 各最多 5 条。
+返回 `before`、`chunk`、`after` 三部分，`before` 和 `after` 各最多 5 条。父段取到的是相邻的父段；子段（`matched_children` 里的编号）取到的是同一父段里相邻的子段。
 
-也可以按编号取单个切片：`GET /open/v1/knowledge-bases/{kb_id}/chunks/{chunk_id}`。
+也可以按编号取单个切片：`GET /open/v1/knowledge-bases/{kb_id}/chunks/{chunk_id}`。父段、子段都可以取，子段的结果里 `parent_id` 是它所属的父段。
 
 ## 5. 错误
 
