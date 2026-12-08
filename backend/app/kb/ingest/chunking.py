@@ -19,7 +19,8 @@ MAX_CHUNKS_PER_DOCUMENT = 20000
 GENERAL = "general"
 PARENT_CHILD = "parent_child"
 
-_SENTENCE_SPLIT = re.compile(r"(?<=[。！？；\n])|(?<=[.!?;])\s+")
+# 句子边界：中文句末标点或换行之后；英文句末标点后跟空白时，在空白之后断开（空白留在前一句末尾，不丢字）
+_SENTENCE_SPLIT = re.compile(r"(?<=[。！？；\n])|(?<=[.!?;]\s)")
 _HAS_CONTENT = re.compile(r"[0-9A-Za-z一-鿿]")
 # 看不见的字符：零宽字符、BOM，以及除换行、制表符以外的控制字符
 _INVISIBLE = re.compile(r"[​-‍⁠﻿\x00-\x08\x0b-\x1f\x7f]")

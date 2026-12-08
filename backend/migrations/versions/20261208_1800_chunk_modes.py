@@ -2,7 +2,8 @@
 
 - chunk 增加 kind（chunk / parent / child）和 parent_id（子段所属的父段）
 - 知识库和文档的 chunk_config 换成新结构：旧的按分隔符、按长度、按标题层级一律转成通用分段，
-  chunk_size 改名 max_length；按分隔符切的保留原分隔符，其他用 \\n\\n
+  chunk_size 改名 max_length；按分隔符切的保留原分隔符，其他用 \\n\\n。
+  旧的按分隔符切分不看 chunk_size，每段超过 4000 字才细切，所以转过来的最大长度取 4000，结果与以前一致
 
 版本：d4e9a2b7c613
 上一版本：c7a3f1e9d250
@@ -25,8 +26,9 @@ def _general(old: dict | None) -> dict | None:
         return None
     if old.get("mode") in ("general", "parent_child"):
         return old
-    separator = old.get("separator") if old.get("mode") == "separator" else "\n\n"
-    max_length = int(old.get("chunk_size") or 500)
+    by_separator = old.get("mode") == "separator"
+    separator = old.get("separator") if by_separator else "\n\n"
+    max_length = 4000 if by_separator else int(old.get("chunk_size") or 500)
     overlap = min(int(old.get("overlap") or 0), max_length // 2)
     return {"mode": "general", "separator": separator or "\n\n", "max_length": max_length, "overlap": overlap}
 
