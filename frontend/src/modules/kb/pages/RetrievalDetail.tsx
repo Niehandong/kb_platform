@@ -300,9 +300,10 @@ export default function RetrievalDetail() {
 
           <Conditions data={data} />
 
-          <ResultCard data={data} topK={topK} chunkCell={chunkCell} traced={traced} multiKb={multiKb} />
-
+          {/* 按检索的先后顺序：先是各路召回，再是候选与重排序 */}
           <RecallCard data={data} chunkCell={chunkCell} traced={traced} />
+
+          <ResultCard data={data} topK={topK} chunkCell={chunkCell} traced={traced} multiKb={multiKb} />
         </Space>
       )}
     </PageContainer>
@@ -587,12 +588,12 @@ function ResultCard({
   const rerankType = rerank.score_type === "rerank" ? "重排序分数" : SCORE_TYPE[rerank.score_type];
   const half = { flex: "1 1 520px", minWidth: 0 };
   return (
-    <Card title="检索结果（召回 → 重排序）">
+    <Card title={`检索结果（${data.mode === "hybrid" ? "候选" : "召回"} → 重排序）`}>
       {thresholdNote}
       <div className="split-panes">
         <div style={half}>
           <div className="pane-head">
-            <b>召回</b>
+            <b>{data.mode === "hybrid" ? "融合候选" : "召回"}</b>
             <span className="num">{recall.length} 条</span>
             <span className="muted">按{recallType}排序</span>
             <span className="legend">
@@ -608,7 +609,8 @@ function ResultCard({
             rowKey={(x) => `${x.rank}`}
             size="small"
             tableLayout="fixed"
-            pagination={{ pageSize: 30, hideOnSinglePage: true, showSizeChanger: false }}
+            pagination={false}
+            scroll={longList(recall)}
             dataSource={recall}
             onRow={(x) => ({ className: rowClass(x.chunk_id, x.hidden, traced, isKept(x) ? "final" : "dropped") })}
             columns={[
@@ -642,7 +644,7 @@ function ResultCard({
               { title: "名次", width: 48, render: (_, x) => <span className="num">{x.rank}</span> },
               { title: rerankType, width: 88, render: (_, x) => score(x.score) },
               {
-                title: "召回名次",
+                title: data.mode === "hybrid" ? "候选名次" : "召回名次",
                 width: 80,
                 render: (_, x) => {
                   const b = beforeRank.get(x.rank);
@@ -674,75 +676,133 @@ function ResultCard({
   );
 }
 
-/** 各知识库的召回明细：只列出本次检索方式实际走的那一路（混合检索才有两路）；最终返回的条目高亮。 */
+/** 超过这个条数时表格在内部滚动（表头固定），不分页，免得翻页时表格高度变化、分页器上下跳动 */
+const SCROLL_ROWS = 30;
+function longList(list: unknown[]) {
+  return list.length > SCROLL_ROWS ? { y: 640 } : undefined;
+}
+
+/**
+ * 各知识库的召回明细：只列出本次检索方式实际走的那一路（混合检索才有两路）。
+ * 每一行标出它后来怎样了：最终返回（绿）、进入候选但没返回（普通）、没进候选（灰）；
+ * 混合检索时还列出它在另一路的名次，看得出两路都召回的切片为什么在融合时排得靠前。
+ */
 function RecallCard({ data, chunkCell, traced }: { data: Detail; chunkCell: ChunkCell; traced: string | null }) {
   const s = data.stages;
   const cond = data.conditions;
+  const hybrid = data.mode === "hybrid";
   const finals = new Set((s?.final?.list ?? []).map((x) => x.chunk_id).filter(Boolean));
-  const routes: { key: "sparse" | "dense"; title: string }[] =
-    data.mode === "vector"
-      ? [{ key: "dense", title: "向量召回" }]
-      : data.mode === "keyword"
-        ? [{ key: "sparse", title: "关键字召回" }]
-        : [
-            { key: "dense", title: "向量召回" },
-            { key: "sparse", title: "关键字召回" },
-          ];
-  const title =
-    data.mode === "hybrid"
-      ? "召回明细（混合检索：向量、关键字两路按名次融合成候选）"
-      : `召回明细（${MODE[data.mode]}检索）`;
-  // 单一检索方式且只查了一个知识库时，召回列表就是上面的候选列表，不再重复展示
-  if (data.mode !== "hybrid" && (s?.collections?.length ?? 0) <= 1) return null;
+  const candidateRank = new Map(
+    (s?.fusion?.list ?? []).filter((x) => x.chunk_id).map((x) => [x.chunk_id as string, x.rank]),
+  );
+  const routes: { key: "sparse" | "dense"; title: string; score: string }[] = [
+    ...(data.mode !== "keyword" ? [{ key: "dense" as const, title: "向量召回", score: "相似度" }] : []),
+    ...(data.mode !== "vector" ? [{ key: "sparse" as const, title: "关键字召回", score: "BM25 分数" }] : []),
+  ];
+  const limits = [...new Set((cond?.collections ?? []).map((c) => c.limit))];
+  const candidates = s?.fusion?.list.length ?? 0;
+  const title = hybrid
+    ? `召回明细（混合检索：两路各取 ${limits.length === 1 ? limits[0] : "召回数量"} 条，按名次融合后保留 ${candidates} 条候选）`
+    : `召回明细（${MODE[data.mode]}检索）`;
+  // 单一检索方式且只查了一个知识库时，召回列表就是下面的候选列表，不再重复展示
+  if (!hybrid && (s?.collections?.length ?? 0) <= 1) return null;
   if (!s?.collections?.length)
     return (
       <Card title={title}>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次检索没有走到向量库" />
       </Card>
     );
-  const side = (t: string, list: Ranked[]) => (
-    <div key={t} style={{ flex: 1, minWidth: 320 }}>
-      {routes.length > 1 && <Typography.Title level={5}>{t}</Typography.Title>}
-      <Table<Ranked>
-        rowKey={(x) => `${x.rank}`}
-        size="small"
-        pagination={{
-          pageSize: 20,
-          hideOnSinglePage: true,
-          showSizeChanger: false,
-        }}
-        dataSource={list}
-        onRow={(x) => ({
-          className: rowClass(x.chunk_id, x.hidden, traced, x.chunk_id && finals.has(x.chunk_id) ? "final" : undefined),
-        })}
-        locale={{ emptyText: "没有召回结果" }}
-        columns={[
-          {
-            title: "名次",
-            width: 56,
-            render: (_, x) => <span className="num">{x.rank}</span>,
-          },
-          { title: "分数", width: 90, render: (_, x) => score(x.score) },
-          { title: "切片", render: (_, x) => chunkCell(x.chunk_id, x.hidden) },
-        ]}
-      />
-    </div>
-  );
-  const body = (c: CollectionStage) => (
-    <>
-      <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>{routes.map((r) => side(r.title, c[r.key]))}</div>
-    </>
-  );
+
+  const mark = (id: string | null) =>
+    !id ? undefined : finals.has(id) ? "final" : candidateRank.has(id) ? undefined : "dropped";
+  const rankOrDash = (rank: number | undefined) =>
+    rank == null ? <span className="muted">—</span> : <span className="num">{rank}</span>;
+
+  const side = (route: (typeof routes)[number], c: CollectionStage) => {
+    const list = c[route.key];
+    const other = routes.find((r) => r.key !== route.key);
+    const otherRank = other
+      ? new Map(c[other.key].filter((x) => x.chunk_id).map((x) => [x.chunk_id as string, x.rank]))
+      : null;
+    const inCandidates = list.filter((x) => x.chunk_id && candidateRank.has(x.chunk_id)).length;
+    return (
+      <div key={route.key} style={{ flex: "1 1 480px", minWidth: 0 }}>
+        <div className="pane-head">
+          <b>{route.title}</b>
+          <span className="num">{list.length} 条</span>
+          <span className="muted">
+            按{route.score}排序，{inCandidates} 条进入候选
+          </span>
+        </div>
+        <Table<Ranked>
+          rowKey={(x) => `${x.rank}`}
+          size="small"
+          tableLayout="fixed"
+          pagination={false}
+          scroll={longList(list)}
+          dataSource={list}
+          onRow={(x) => ({ className: rowClass(x.chunk_id, x.hidden, traced, mark(x.chunk_id)) })}
+          locale={{ emptyText: "没有召回结果" }}
+          columns={[
+            { title: "名次", width: 48, render: (_, x) => <span className="num">{x.rank}</span> },
+            { title: route.score, width: 88, render: (_, x) => score(x.score) },
+            { title: "切片", render: (_, x) => chunkCell(x.chunk_id, x.hidden) },
+            ...(other && otherRank
+              ? [
+                  {
+                    title: `${other.title.replace("召回", "")}名次`,
+                    width: 96,
+                    render: (_: unknown, x: Ranked) => rankOrDash(x.chunk_id ? otherRank.get(x.chunk_id) : undefined),
+                  },
+                ]
+              : []),
+            {
+              title: "候选名次",
+              width: 76,
+              render: (_, x) => rankOrDash(x.chunk_id ? candidateRank.get(x.chunk_id) : undefined),
+            },
+          ]}
+        />
+      </div>
+    );
+  };
+
+  const body = (c: CollectionStage) => {
+    const ids = new Set(routes.flatMap((r) => c[r.key].map((x) => x.chunk_id)).filter(Boolean) as string[]);
+    const both = hybrid
+      ? [...ids].filter((id) => c.dense.some((x) => x.chunk_id === id) && c.sparse.some((x) => x.chunk_id === id))
+          .length
+      : 0;
+    const kept = [...ids].filter((id) => finals.has(id)).length;
+    const candidate = [...ids].filter((id) => candidateRank.has(id)).length;
+    return (
+      <>
+        <div className="legend-row">
+          {hybrid && (
+            <span className="muted">
+              两路共召回 {ids.size} 个切片，其中 {both} 个两路都有。
+            </span>
+          )}
+          <span className="legend">
+            <i className="legend-final" />
+            最终返回 {kept}
+          </span>
+          <span className="legend">
+            <i className="legend-plain" />
+            进入候选未返回 {candidate - kept}
+          </span>
+          <span className="legend">
+            <i className="legend-dropped" />
+            未进入候选 {ids.size - candidate}
+          </span>
+        </div>
+        <div className="split-panes">{routes.map((r) => side(r, c))}</div>
+      </>
+    );
+  };
+
   return (
-    <Card
-      title={title}
-      extra={
-        <span className="legend">
-          <i className="legend-final" />
-          最终返回
-        </span>
-      }
-    >
+    <Card title={title}>
       {s.collections.length === 1 ? (
         body(s.collections[0])
       ) : (
@@ -758,7 +818,6 @@ function RecallCard({ data, chunkCell, traced }: { data: Detail; chunkCell: Chun
   );
 }
 
-/** 追踪切片在各步骤的名次，例如「向量 3 → 关键字 未召回 → 融合 6 → 重排序 2 → 最终第 2 名」 */
 function tracePath(data: Detail, id: string | null): string | null {
   if (!id || !data.stages) return null;
   const s = data.stages;

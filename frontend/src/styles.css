@@ -223,8 +223,7 @@ body {
   padding: 24px;
   background:
     radial-gradient(circle at 15% 20%, rgba(22, 119, 255, 0.12), transparent 40%),
-    radial-gradient(circle at 85% 80%, rgba(105, 177, 255, 0.14), transparent 40%),
-    #f5f7fa;
+    radial-gradient(circle at 85% 80%, rgba(105, 177, 255, 0.14), transparent 40%), #f5f7fa;
 }
 
 .login-brand {
@@ -405,7 +404,9 @@ body {
   background: #fff;
   border: 1px solid #e8e8e8;
   border-radius: 8px;
-  transition: border-color 0.2s, box-shadow 0.2s;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
 }
 
 .hit:hover {
@@ -501,7 +502,7 @@ body {
   text-align: right;
 }
 
-/* 检索详情：最终返回的条目高亮，被重排序丢弃的置灰 */
+/* 检索详情：最终返回的条目高亮，被丢弃（重排序丢弃、没进候选）的置灰 */
 .ant-table-wrapper .final-row > td {
   background: #f0faf0;
 }
@@ -512,6 +513,7 @@ body {
 
 .ant-table-wrapper .dropped-row > td {
   color: #9aa5aa;
+  background: #f7f8f9;
 }
 
 .ant-table-wrapper .dropped-row a {
@@ -539,9 +541,23 @@ body {
   border: 1px solid #b7eb8f;
 }
 
+/* 置灰的行：图例用浅灰底，与普通行（白底）区分 */
 .legend-dropped {
+  background: #f7f8f9;
+  border: 1px solid #d9dee2;
+}
+
+.legend-plain {
   background: #fff;
   border: 1px solid #d9d9d9;
+}
+
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-bottom: 12px;
 }
 
 .rank-up {
