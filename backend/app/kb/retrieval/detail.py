@@ -2,7 +2,8 @@
 
 隐藏在服务端完成，不交给前端：
 - conditions.collections、stages.collections、conditions.skipped 中无权库的块整块去掉；
-- fusion、rerank、final 列表中无权库的条目只保留名次和分数，chunk_id 换成 null 并标 hidden；
+- fusion、parents、rerank、final 列表中无权库的条目只保留名次和分数，chunk_id 换成 null 并标 hidden
+  （parents 里的子段编号 children 同时清空）；
 - chunks 中不返回无权库的切片；request.kb_ids 中去掉无权库，只体现在 hidden_kb_count 里。
 """
 
@@ -17,7 +18,7 @@ from app.kb.models import Chunk, Document, KnowledgeBase, RetrievalLog, Retrieva
 
 ChunkState = Literal["exists", "chunk_gone", "doc_deleted", "purged"]
 
-_RANKED_LISTS = ("fusion", "rerank", "final")
+_RANKED_LISTS = ("fusion", "parents", "rerank", "final")
 
 
 def can_open(db: Session, account: Account, log: RetrievalLog) -> bool:
@@ -70,6 +71,8 @@ def _hide_stages(stages: dict[str, Any], visible_chunks: set[str], visible: set[
             if item.get("chunk_id") not in visible_chunks:
                 item["chunk_id"] = None
                 item["hidden"] = True
+                if "children" in item:
+                    item["children"] = []
     return stages
 
 

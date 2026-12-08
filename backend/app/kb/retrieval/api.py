@@ -87,6 +87,7 @@ def _visible_chunks(kb_id: str):
 def _chunk_out(chunk: Chunk, doc_name: str) -> OpenChunkOut:
     return OpenChunkOut(
         chunk_id=chunk.id,
+        parent_id=chunk.parent_id,
         kb_id=chunk.kb_id,
         doc_id=chunk.doc_id,
         doc_name=doc_name,
@@ -98,7 +99,8 @@ def _chunk_out(chunk: Chunk, doc_name: str) -> OpenChunkOut:
 
 def _get_chunk(db: Session, kb_id: str, chunk_id: str) -> tuple[Chunk, str]:
     row = db.execute(_visible_chunks(kb_id).where(Chunk.id == chunk_id)).first()
-    if row is None:
+    # 子段还要所属父段启用
+    if row is None or (row[0].parent_id and not db.scalar(select(Chunk.enabled).where(Chunk.id == row[0].parent_id))):
         raise AppError(404, "NOT_FOUND", "切片不存在")
     return row[0], row[1]
 
@@ -125,6 +127,12 @@ def get_neighbors(
     _require_kb(db, caller, kb_id)
     chunk, doc_name = _get_chunk(db, kb_id, chunk_id)
     same_doc = _visible_chunks(kb_id).where(Chunk.doc_id == chunk.doc_id)
+    # 父段、通用切片取相邻的同层切片；子段取同一父段内相邻的子段（设计文档 22.6 节）
+    same_doc = (
+        same_doc.where(Chunk.parent_id == chunk.parent_id)
+        if chunk.parent_id
+        else same_doc.where(Chunk.parent_id.is_(None))
+    )
     # 按序号取紧邻的若干个；中间有停用的切片时跳过它们
     previous = db.execute(same_doc.where(Chunk.seq < chunk.seq).order_by(Chunk.seq.desc()).limit(before)).all()
     following = db.execute(same_doc.where(Chunk.seq > chunk.seq).order_by(Chunk.seq).limit(after)).all()

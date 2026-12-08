@@ -37,6 +37,8 @@ class RetrievalTrace:
     collection_conditions: dict[str, dict[str, Any]] = field(default_factory=dict)
     collection_stages: dict[str, dict[str, Any]] = field(default_factory=dict)
     fusion: dict[str, Any] | None = None
+    # 父子分段的库：子段合并成父段这一步（设计文档 22.6 节）
+    parents: dict[str, Any] | None = None
     rerank: dict[str, Any] | None = None
     final: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
@@ -78,6 +80,16 @@ class RetrievalTrace:
     def set_fusion(self, hits: list[SearchHit], score_type: str) -> None:
         self.remember(hits)
         self.fusion = {"score_type": score_type, "list": ranked(hits)}
+
+    def set_parents(self, hits: list[SearchHit]) -> None:
+        """合并父段后的候选：每个父段由哪些子段合成。通用切片的 children 为空。"""
+        self.remember(hits)
+        self.parents = {
+            "list": [
+                {**item, "children": [c.chunk_id for c in hit.matched_children]}
+                for item, hit in zip(ranked(hits), hits, strict=True)
+            ]
+        }
 
     def skip_rerank(self, reason: str) -> None:
         self.rerank = {
@@ -147,6 +159,8 @@ class RetrievalTrace:
         stages: dict[str, Any] = {"collections": list(self.collection_stages.values())}
         if self.fusion is not None:
             stages["fusion"] = self.fusion
+        if self.parents is not None:
+            stages["parents"] = self.parents
         if self.rerank is not None:
             stages["rerank"] = self.rerank
         if self.final is not None:

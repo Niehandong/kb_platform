@@ -117,6 +117,13 @@ class SearchIn(BaseModel):
         return None if value is None else list(dict.fromkeys(value))
 
 
+class MatchedChild(BaseModel):
+    chunk_id: str
+    seq: int = Field(description="子段在所属父段内的序号")
+    content: str
+    score: float
+
+
 class SearchHit(BaseModel):
     chunk_id: str
     kb_id: str
@@ -126,7 +133,11 @@ class SearchHit(BaseModel):
     seq: int = Field(description="切片在文档中的序号，可用于取相邻切片")
     content: str
     score: float
-    metadata: dict[str, Any] = Field(description="章节标题路径 heading_path、页码 page、自定义标签 tags")
+    metadata: dict[str, Any] = Field(description="自定义标签 tags；旧版本切分的切片还可能有 heading_path、page")
+    matched_children: list[MatchedChild] = Field(
+        default_factory=list,
+        description="父子分段的库：这条结果是父段，这里是本次命中的子段，按分数从高到低。通用切片为空",
+    )
 
 
 class SkippedKb(BaseModel):
@@ -164,6 +175,7 @@ class OpenKbOut(BaseModel):
 
 class OpenChunkOut(BaseModel):
     chunk_id: str
+    parent_id: str | None = Field(default=None, description="子段所属的父段；父段和通用切片为空")
     kb_id: str
     doc_id: str
     doc_name: str

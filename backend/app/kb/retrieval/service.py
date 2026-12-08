@@ -32,12 +32,21 @@ from app.kb.models import (
     STAGE_INTERNAL,
     STAGE_RESOLVE,
     STAGE_VECTOR_STORE,
+    Chunk,
     KnowledgeBase,
     RetrievalLog,
     RetrievalLogDetail,
 )
 from app.kb.permissions import RESOURCE_TYPE
-from app.kb.retrieval.schemas import MAX_KBS, SearchFilter, SearchHit, SearchIn, SearchOut, SkippedKb
+from app.kb.retrieval.schemas import (
+    MAX_KBS,
+    MatchedChild,
+    SearchFilter,
+    SearchHit,
+    SearchIn,
+    SearchOut,
+    SkippedKb,
+)
 from app.kb.retrieval.trace import RERANK_NO_CANDIDATES, RERANK_NOT_CONFIGURED, RERANK_OFF, RetrievalTrace
 from app.modelhub.embedding import EmbeddingError, ModelSpec, embed_query
 from app.modelhub.models import TYPE_RERANK, ProviderModel
@@ -361,6 +370,11 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
             per_kb = kept
         hits, score_type = merge(per_kb, body.mode)
     trace.set_fusion(hits, score_type)
+    if any(h.metadata.get("parent_id") for h in hits):
+        # 父子分段的库：命中的子段合并成父段，之后重排序、截取都以父段为单位（设计文档 22.6 节）
+        with trace.timed("merge_parents"):
+            hits = merge_parents(db, hits)
+        trace.set_parents(hits)
 
     reranked = False
     ordered = hits
@@ -395,6 +409,41 @@ def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | Non
         skipped=skipped,  # type: ignore[arg-type]
         warnings=trace.warnings,
     )
+
+
+def merge_parents(db: Session, hits: list[SearchHit]) -> list[SearchHit]:
+    """把命中的子段合并成所属父段：一个父段一条，分数取子段里最高的，命中的子段放在 matched_children。
+
+    hits 已按分数从高到低排好；父段出现在它分数最高的子段的位置，通用切片原样保留。
+    子段在 Milvus 里能被检索到，说明它和父段都启用、属于已入库的版本，所以父段直接按编号取。
+    """
+    parent_ids = list(dict.fromkeys(h.metadata["parent_id"] for h in hits if h.metadata.get("parent_id")))
+    parents = {c.id: c for c in db.scalars(select(Chunk).where(Chunk.id.in_(parent_ids)))}
+    merged: dict[str, SearchHit] = {}
+    out: list[SearchHit] = []
+    for hit in hits:
+        parent_id = hit.metadata.get("parent_id")
+        if not parent_id:
+            out.append(hit)
+            continue
+        parent = parents.get(parent_id)
+        if parent is None:  # 父段刚被删除，Milvus 里的子段还没来得及删
+            continue
+        child = MatchedChild(chunk_id=hit.chunk_id, seq=hit.seq, content=hit.content, score=hit.score)
+        if parent_id in merged:
+            merged[parent_id].matched_children.append(child)
+            continue
+        merged[parent_id] = hit.model_copy(
+            update={
+                "chunk_id": parent.id,
+                "seq": parent.seq,
+                "content": parent.content,
+                "metadata": {k: v for k, v in hit.metadata.items() if k != "parent_id"},
+                "matched_children": [child],
+            }
+        )
+        out.append(merged[parent_id])
+    return out
 
 
 def cap_per_kb(hits: list[SearchHit], caps: dict[str, int]) -> list[SearchHit]:
