@@ -551,3 +551,17 @@ body {
 .rank-down {
   color: #cf1322;
 }
+
+/* 检索详情：摘要截断显示，悬停弹出完整内容 */
+.snippet-cell {
+  cursor: help;
+}
+
+.snippet-full {
+  max-width: 560px;
+  max-height: 420px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+}

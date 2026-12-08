@@ -8,6 +8,7 @@ import {
   Card,
   Descriptions,
   Empty,
+  Popover,
   Result,
   Segmented,
   Space,
@@ -33,6 +34,8 @@ interface ChunkInfo {
   doc_name: string | null;
   seq: number;
   snippet: string | null;
+  /** 切片仍然存在时的当前完整内容 */
+  content: string | null;
   final_rank: number | null;
   current: ChunkState;
 }
@@ -426,6 +429,32 @@ function Conditions({ data }: { data: Detail }) {
   );
 }
 
+/** 摘要单元格：表格里截断显示，鼠标移上去显示完整内容（切片已不存在时只有检索当时保存的前 200 字） */
+function SnippetCell({ chunk }: { chunk?: ChunkInfo }) {
+  if (!chunk) return null;
+  const text = chunk.content ?? chunk.snippet;
+  if (!text) return <span className="muted">（已清除）</span>;
+  return (
+    <Popover
+      placement="left"
+      mouseEnterDelay={0.2}
+      title={
+        chunk.content
+          ? `${chunk.doc_name ?? ""} · 第 ${chunk.seq + 1} 片（共 ${chunk.content.length} 字）`
+          : `${chunk.doc_name ?? ""} · 第 ${chunk.seq + 1} 片`
+      }
+      content={
+        <div className="snippet-full">
+          {!chunk.content && <div className="muted">原切片已不存在，以下是检索当时保存的前 200 字。</div>}
+          {text}
+        </div>
+      }
+    >
+      <span className="snippet-cell">{chunk.snippet ?? text}</span>
+    </Popover>
+  );
+}
+
 type ChunkCell = (id: string | null, hidden?: boolean) => ReactNode;
 
 /** 行样式：正在追踪 > 无权查看 > 最终返回（绿）/ 被重排序丢弃（灰） */
@@ -478,7 +507,7 @@ function ResultCard({
   const thresholdNote = thresholdDropped > 0 && (
     <p className="muted">按分数下限过滤掉了 {thresholdDropped} 条召回结果。</p>
   );
-  const snippet = (id: string | null) => (id ? (data.chunks[id]?.snippet ?? "") : "");
+  const snippet = (id: string | null) => <SnippetCell chunk={id ? data.chunks[id] : undefined} />;
   const kbCol = multiKb
     ? [
         {
@@ -521,7 +550,7 @@ function ResultCard({
             ...kbCol,
             {
               title: "摘要",
-              ellipsis: true,
+              ellipsis: { showTitle: false },
               render: (_, x) => snippet(x.chunk_id),
             },
             {
@@ -635,7 +664,7 @@ function ResultCard({
           ...kbCol,
           {
             title: "摘要",
-            ellipsis: true,
+            ellipsis: { showTitle: false },
             render: (_, x) => snippet(x.chunk_id),
           },
           {

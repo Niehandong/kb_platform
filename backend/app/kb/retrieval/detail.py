@@ -73,11 +73,17 @@ def _hide_stages(stages: dict[str, Any], visible_chunks: set[str], visible: set[
     return stages
 
 
-def _chunk_states(db: Session, hits: list[RetrievalLogHit]) -> dict[str, ChunkState]:
+def _chunk_states(db: Session, hits: list[RetrievalLogHit]) -> tuple[dict[str, ChunkState], dict[str, str]]:
+    """各切片的现状，以及仍然存在的切片的当前完整内容（摘要只存了前 200 字，页面悬停时显示全文）。"""
     live = [hit for hit in hits if hit.purged_at is None]
     chunk_ids = {hit.chunk_id for hit in live}
     doc_ids = {hit.doc_id for hit in live}
-    existing_chunks = set(db.scalars(select(Chunk.id).where(Chunk.id.in_(chunk_ids)))) if chunk_ids else set()
+    contents: dict[str, str] = (
+        dict(db.execute(select(Chunk.id, Chunk.content).where(Chunk.id.in_(chunk_ids))).tuples().all())
+        if chunk_ids
+        else {}
+    )
+    existing_chunks = set(contents)
     existing_docs = set(db.scalars(select(Document.id).where(Document.id.in_(doc_ids)))) if doc_ids else set()
     states: dict[str, ChunkState] = {}
     for hit in hits:
@@ -89,7 +95,7 @@ def _chunk_states(db: Session, hits: list[RetrievalLogHit]) -> dict[str, ChunkSt
             states[hit.chunk_id] = "chunk_gone"
         else:
             states[hit.chunk_id] = "doc_deleted"
-    return states
+    return states, contents
 
 
 def build_detail(db: Session, account: Account, log: RetrievalLog) -> dict[str, Any]:
@@ -115,7 +121,7 @@ def build_detail(db: Session, account: Account, log: RetrievalLog) -> dict[str, 
     if detail is not None:
         for c in (detail.conditions or {}).get("collections", []):
             names.setdefault(c["kb_id"], c.get("kb_name") or "")
-    states = _chunk_states(db, visible_hits)
+    states, contents = _chunk_states(db, visible_hits)
     chunks = {
         hit.chunk_id: {
             "kb_id": hit.kb_id,
@@ -124,6 +130,7 @@ def build_detail(db: Session, account: Account, log: RetrievalLog) -> dict[str, 
             "doc_name": hit.doc_name,
             "seq": hit.seq,
             "snippet": hit.snippet,
+            "content": contents.get(hit.chunk_id),
             "final_rank": hit.final_rank,
             "current": states[hit.chunk_id],
         }

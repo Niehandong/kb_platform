@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, select
 
 from app.audit.api import account_names, check_scope
@@ -48,6 +48,7 @@ class RetrievalChunkOut(BaseModel):
     doc_name: str | None
     seq: int
     snippet: str | None
+    content: str | None = Field(default=None, description="切片仍然存在时的当前完整内容；不存在时为空")
     final_rank: int | None
     current: ChunkState
 
