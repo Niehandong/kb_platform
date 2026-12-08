@@ -109,6 +109,10 @@ export interface Kb {
   rerank_model: string | null;
   rerank_provider: string | null;
   rerank_problem: string | null;
+  /** 召回数量：每次检索从这个知识库取出的候选数 */
+  recall_top_k: number;
+  /** 返回数量：这个知识库最多保留的结果数 */
+  rerank_top_n: number;
   chunk_config: ChunkConfig;
   my_level: Level;
   document_count: number;

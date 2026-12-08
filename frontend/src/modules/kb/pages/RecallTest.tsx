@@ -1,5 +1,5 @@
 import { SearchOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Card, Empty, Form, Input, InputNumber, Radio, Select, Space, Switch, Tag } from "antd";
+import { Alert, App, Button, Card, Empty, Form, Input, Radio, Select, Space, Switch, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { errorDetail, errorText, http, Kb, SearchResult } from "../../../api";
@@ -58,7 +58,7 @@ export default function RecallTest() {
           form={form}
           layout="vertical"
           onFinish={submit}
-          initialValues={{ mode: "hybrid", top_k: 10, rerank: true }}
+          initialValues={{ mode: "hybrid", rerank: true }}
         >
           <Form.Item label="知识库" name="kb_ids" rules={[{ required: true, message: "请至少选择一个知识库" }]}>
             <Select
@@ -87,9 +87,6 @@ export default function RecallTest() {
                   { value: "keyword", label: "关键字" },
                 ]}
               />
-            </Form.Item>
-            <Form.Item label="返回条数" name="top_k">
-              <InputNumber min={1} max={50} />
             </Form.Item>
             <Form.Item
               label="重排序"

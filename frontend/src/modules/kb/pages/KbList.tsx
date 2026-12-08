@@ -20,6 +20,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { DEFAULT_CHUNK_CONFIG, errorText, http, Kb, LEVEL_TEXT, modelLabel, SelectableModel } from "../../../api";
 import { useAuth } from "../../../auth";
 import ChunkConfigFields from "../components/ChunkConfigFields";
+import RecallCountFields, { DEFAULT_RECALL_TOP_K, DEFAULT_RERANK_TOP_N } from "../components/RecallCountFields";
 import PageContainer from "../../../platform/components/PageContainer";
 
 export default function KbList() {
@@ -213,6 +214,8 @@ export default function KbList() {
           initialValues={{
             is_public: false,
             chunk_config: DEFAULT_CHUNK_CONFIG,
+            recall_top_k: DEFAULT_RECALL_TOP_K,
+            rerank_top_n: DEFAULT_RERANK_TOP_N,
             embedding_model_id: (models.find((m) => m.is_default) ?? models[0])?.id,
           }}
         >
@@ -253,6 +256,7 @@ export default function KbList() {
               options={rerankers.map((m) => ({ value: m.id, label: modelLabel(m) }))}
             />
           </Form.Item>
+          <RecallCountFields />
           <p className="muted" style={{ margin: "0 0 8px" }}>
             默认切分设置（上传每份文档时还可以单独改）
           </p>

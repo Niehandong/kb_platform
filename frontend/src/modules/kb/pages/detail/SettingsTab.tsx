@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { canManage, errorText, http, Kb, modelLabel, SelectableModel } from "../../../../api";
 import ChunkConfigFields from "../../components/ChunkConfigFields";
+import RecallCountFields from "../../components/RecallCountFields";
 
 export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () => void }) {
   const { message, modal } = App.useApp();
@@ -13,6 +14,20 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
   const manage = canManage(kb.my_level);
   const [rerankers, setRerankers] = useState<SelectableModel[] | null>(null);
   const [rerankSaving, setRerankSaving] = useState(false);
+  const [countSaving, setCountSaving] = useState(false);
+
+  const saveCounts = async (values: { recall_top_k: number; rerank_top_n: number }) => {
+    setCountSaving(true);
+    try {
+      await http.patch(`/knowledge-bases/${kb.id}`, values);
+      message.success("召回数量已保存，立即生效");
+      onChanged();
+    } catch (e) {
+      message.error(errorText(e));
+    } finally {
+      setCountSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!manage) return;
@@ -241,6 +256,23 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
                 onChange={(v?: string) => void saveReranker(v ?? null)}
               />
             </div>
+          </Card>
+          <Card title="召回数量">
+            <p className="muted" style={{ marginTop: 0, maxWidth: 640 }}>
+              每次检索先从这个知识库找出「召回数量」条候选，有重排序模型时重排序，再保留「返回数量」条。
+              同时检索多个知识库时，各库的结果统一按分数排序，取各库返回数量中的最大值条。修改后立即生效。
+            </p>
+            <Form
+              key={`${kb.recall_top_k}-${kb.rerank_top_n}`}
+              layout="vertical"
+              initialValues={{ recall_top_k: kb.recall_top_k, rerank_top_n: kb.rerank_top_n }}
+              onFinish={saveCounts}
+            >
+              <RecallCountFields />
+              <Button type="primary" htmlType="submit" loading={countSaving}>
+                保存
+              </Button>
+            </Form>
           </Card>
           <Card title="删除知识库" className="danger-card">
             <p className="muted" style={{ marginTop: 0 }}>

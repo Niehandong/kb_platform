@@ -51,6 +51,7 @@ interface RerankItem {
   before_rank: number;
   after_rank: number;
   score: number;
+  kept?: boolean;
   hidden?: boolean;
 }
 
@@ -62,6 +63,7 @@ interface CollectionCond {
   vector_cache_hit: boolean | null;
   rerank_model: { id: string; name: string } | null;
   limit: number;
+  top_n?: number;
 }
 
 interface CollectionStage {
@@ -213,7 +215,7 @@ export default function RetrievalDetail() {
             },
             {
               key: "top_k",
-              label: "返回条数",
+              label: "返回上限",
               children: <span className="num">{data.top_k}</span>,
             },
             {
@@ -335,7 +337,7 @@ function Conditions({ data }: { data: Detail }) {
             key: "rerank",
             label: "重排序",
             children: rerank?.executed
-              ? `候选 ${cond.rerank_pool_size ?? "—"} 条`
+              ? `候选 ${data.stages?.fusion?.list.length ?? cond.rerank_pool_size ?? "—"} 条`
               : rerank?.error
                 ? "调用失败"
                 : (rerank?.skipped_reason ?? "未执行"),
@@ -397,6 +399,12 @@ function Conditions({ data }: { data: Detail }) {
               width: 90,
               align: "right",
               render: (_, c) => <span className="num">{c.limit}</span>,
+            },
+            {
+              title: "返回数量",
+              width: 90,
+              align: "right",
+              render: (_, c) => (c.top_n == null ? "—" : <span className="num">{c.top_n}</span>),
             },
           ]}
         />
@@ -566,7 +574,8 @@ function ResultCard({
   const recall = s?.fusion?.list ?? [];
   const finalList = s?.final?.list ?? [];
   const kept = new Set(finalList.map((x) => x.chunk_id).filter(Boolean));
-  const keptRanks = new Set(rerank.list.filter((x) => x.after_rank <= topK).map((x) => x.before_rank));
+  // 2026-12-08 起记录里有 kept；更早的记录按当时的 top_k 判断
+  const keptRanks = new Set(rerank.list.filter((x) => x.kept ?? x.after_rank <= topK).map((x) => x.before_rank));
   const beforeRank = new Map(rerank.list.map((x) => [x.after_rank, x.before_rank]));
   const isKept = (x: Ranked) => (x.chunk_id ? kept.has(x.chunk_id) : keptRanks.has(x.rank));
   const rerankType = rerank.score_type === "rerank" ? "重排序分数" : SCORE_TYPE[rerank.score_type];
