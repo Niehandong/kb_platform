@@ -500,3 +500,54 @@ body {
   width: 80px;
   text-align: right;
 }
+
+/* 检索详情：最终返回的条目高亮，被重排序丢弃的置灰 */
+.ant-table-wrapper .final-row > td {
+  background: #f0faf0;
+}
+
+.ant-table-wrapper .final-row > td:first-child {
+  box-shadow: inset 3px 0 0 #52c41a;
+}
+
+.ant-table-wrapper .dropped-row > td {
+  color: #9aa5aa;
+}
+
+.ant-table-wrapper .dropped-row a {
+  color: #8c9ba3;
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.legend i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+.legend-final {
+  background: #f0faf0;
+  box-shadow: inset 3px 0 0 #52c41a;
+  border: 1px solid #b7eb8f;
+}
+
+.legend-dropped {
+  background: #fff;
+  border: 1px solid #d9d9d9;
+}
+
+.rank-up {
+  color: #389e0d;
+}
+
+.rank-down {
+  color: #cf1322;
+}
