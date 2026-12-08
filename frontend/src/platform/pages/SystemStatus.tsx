@@ -30,6 +30,7 @@ const COMPONENT_NAMES: Record<string, string> = {
   redis: "队列与缓存 Redis",
   minio: "文件存储 MinIO",
   milvus: "向量库 Milvus",
+  auth: "认证服务",
 };
 
 const PLATFORM_JOB_NAMES: Record<string, string> = { daily: "每日维护" };

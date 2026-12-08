@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 本地启停接口进程（api）和任务进程（worker）。
-#   ./manage.sh start|stop|restart|status [api|worker]   不写进程名表示两个都操作
+# 本地启停认证服务（auth）、知识库服务（api）和任务进程（worker），见设计文档第 20 章。
+#   ./manage.sh start|stop|restart|status [auth|api|worker]   不写进程名表示全部操作（按 auth、api、worker 的顺序启动）
 #   ./manage.sh migrate                                  执行数据库迁移
 # 使用仓库根目录的 .venv，可用 PYTHON_BIN 指定其他解释器。本脚本不安装环境。
 
@@ -15,11 +15,14 @@ export PYTHONPATH="$PWD"
 # 读取 .env 中的监听地址，其余配置由程序自己读取
 API_HOST="$(grep -E '^API_HOST=' .env 2>/dev/null | tail -1 | cut -d= -f2-)"
 API_PORT="$(grep -E '^API_PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2-)"
+AUTH_PORT="$(grep -E '^AUTH_PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2-)"
 API_HOST="${API_HOST:-127.0.0.1}"
 API_PORT="${API_PORT:-8210}"
+AUTH_PORT="${AUTH_PORT:-8211}"
 
 command_of() {
   case "$1" in
+    auth) echo "$PYTHON_BIN -m uvicorn app.auth_main:app --host $API_HOST --port $AUTH_PORT" ;;
     api) echo "$PYTHON_BIN -m uvicorn app.main:app --host $API_HOST --port $API_PORT" ;;
     worker) echo "$PYTHON_BIN worker.py" ;;
   esac
@@ -84,18 +87,18 @@ status_one() {
 action="${1:-}"
 target="${2:-all}"
 case "$target" in
-  all) names="api worker" ;;
-  api | worker) names="$target" ;;
-  *) echo "未知的进程名：$target（可用：api、worker）"; exit 2 ;;
+  all) names="auth api worker" ;;
+  auth | api | worker) names="$target" ;;
+  *) echo "未知的进程名：$target（可用：auth、api、worker）"; exit 2 ;;
 esac
 
 result=0
 case "$action" in
   start) for n in $names; do start_one "$n" || result=1; done ;;
-  stop) for n in $names; do stop_one "$n"; done ;;
+  stop) for n in $(echo "$names" | tr ' ' '\n' | tac); do stop_one "$n"; done ;;
   restart) for n in $names; do stop_one "$n"; start_one "$n" || result=1; done ;;
   status) for n in $names; do status_one "$n"; done ;;
   migrate) "$PYTHON_BIN" -m alembic upgrade head || result=1 ;;
-  *) echo "用法：$0 start|stop|restart|status [api|worker]   或   $0 migrate"; exit 2 ;;
+  *) echo "用法：$0 start|stop|restart|status [auth|api|worker]   或   $0 migrate"; exit 2 ;;
 esac
 exit $result
