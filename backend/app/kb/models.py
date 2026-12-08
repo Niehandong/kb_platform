@@ -3,11 +3,29 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, event, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    event,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.db import Base, TimestampMixin, new_id
+
+# 知识库召回数量的默认值（设计文档第 18 章）
+DEFAULT_RECALL_TOP_K = 30
+DEFAULT_RERANK_TOP_N = 10
+MAX_RECALL_TOP_K = 100
+MAX_RERANK_TOP_N = 50
 
 KB_ACTIVE = "active"
 KB_REBUILDING = "rebuilding"
@@ -16,7 +34,13 @@ KB_DELETING = "deleting"
 
 class KnowledgeBase(Base, TimestampMixin):
     __tablename__ = "knowledge_base"
-    __table_args__ = {"comment": "知识库：一个知识库对应 Milvus 中的一个集合"}
+    __table_args__ = (
+        CheckConstraint(
+            "recall_top_k BETWEEN 1 AND 100 AND rerank_top_n BETWEEN 1 AND 50 AND rerank_top_n <= recall_top_k",
+            name="recall_counts",
+        ),
+        {"comment": "知识库：一个知识库对应 Milvus 中的一个集合"},
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
     name: Mapped[str] = mapped_column(String(128), comment="知识库名称")
@@ -34,6 +58,18 @@ class KnowledgeBase(Base, TimestampMixin):
         ForeignKey("provider_model.id"),
         index=True,
         comment="检索时用来重排序的 rerank 模型；为空表示不重排序。修改后立即生效，不需要重建索引",
+    )
+    recall_top_k: Mapped[int] = mapped_column(
+        Integer,
+        default=DEFAULT_RECALL_TOP_K,
+        server_default=str(DEFAULT_RECALL_TOP_K),
+        comment="召回数量：每次检索从这个知识库取出、送去排序的候选数，1~100",
+    )
+    rerank_top_n: Mapped[int] = mapped_column(
+        Integer,
+        default=DEFAULT_RERANK_TOP_N,
+        server_default=str(DEFAULT_RERANK_TOP_N),
+        comment="返回数量：这个知识库最多保留的结果数（有重排序时为重排序后保留数），1~50，不大于召回数量",
     )
     embedding_model: Mapped[str] = mapped_column(
         String(128), comment="向量模型名（冗余保存，便于显示和排查）"
@@ -214,7 +250,10 @@ class RetrievalLog(Base):
     mode: Mapped[str] = mapped_column(
         String(16), comment="检索方式：vector 向量，keyword 关键字，hybrid 融合"
     )
-    top_k: Mapped[int] = mapped_column(Integer, comment="请求返回的条数")
+    top_k: Mapped[int] = mapped_column(
+        Integer,
+        comment="本次检索的返回上限：参与检索的各知识库返回数量中的最大值（2026-12-08 前为请求的 top_k）",
+    )
     result_count: Mapped[int] = mapped_column(Integer, default=0, comment="实际返回的条数")
     took_ms: Mapped[int] = mapped_column(Integer, default=0, comment="耗时，毫秒")
     status: Mapped[str] = mapped_column(
