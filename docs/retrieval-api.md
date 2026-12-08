@@ -76,7 +76,7 @@ curl http://平台地址:8200/open/v1/knowledge-bases -H "Authorization: Bearer 
 ```bash
 curl -X POST http://平台地址:8200/open/v1/retrieval/search \
   -H "Authorization: Bearer $KB_KEY" -H "Content-Type: application/json" \
-  -d '{"query": "划线机中转台卡料怎么处理", "kb_ids": ["3f2a…"], "top_k": 5}'
+  -d '{"query": "划线机中转台卡料怎么处理", "kb_ids": ["3f2a…"]}'
 ```
 
 不指定知识库，在密钥能访问的全部库里检索：
@@ -96,9 +96,9 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 | `query` | 是 | 问题，最长 2000 字 |
 | `kb_ids` | 否 | 要检索的知识库编号，1 到 20 个。**不传时在这把密钥能访问的全部知识库里检索**，超过 20 个时报错 `TOO_MANY_KBS`，请改为指定或给密钥限定知识库 |
 | `mode` | 否 | `hybrid` 融合（默认）、`vector` 向量、`keyword` 关键字 |
-| `top_k` | 否 | 返回条数，默认 10，最多 50 |
+| `top_k` | 否 | **已废弃，会被忽略**（2026-12-08 起）。返回多少条由各知识库「设置」里的「召回数量」「返回数量」决定，见下文。仍然接受 1~50 的值，老程序不用改 |
 | `score_threshold` | 否 | 只在 `vector` 模式下有效，在重排序之前丢弃相似度低于该值的结果 |
-| `rerank` | 否 | 默认 `true`：知识库设置了重排序模型时，先召回 `max(top_k×3, 30)` 条候选（最多 100 条），再重排序取前 `top_k` 条。传 `false` 跳过重排序 |
+| `rerank` | 否 | 默认 `true`：知识库设置了重排序模型时，先召回候选，再重排序后保留「返回数量」条。传 `false` 跳过重排序 |
 | `filter.doc_ids` | 否 | 只在这些文档里检索 |
 | `filter.tags` | 否 | 只检索标签全部相符的文档，如 `{"产品线": "划线机"}` |
 | `trace_id` | 否 | 调用方自己的追踪号，例如对话 ID。1 到 128 个字符，只能用字母、数字和 `_ . : -`。平台原样保存，在检索记录里可以按它查找 |
@@ -159,12 +159,22 @@ curl -X POST http://平台地址:8200/open/v1/retrieval/search \
 
 | `score_type` | 什么时候出现 | 含义 |
 |---|---|---|
-| `cosine` | `vector` 模式，且涉及的知识库用同一个向量模型 | 余弦相似度，越接近 1 越相似。可以跨请求比较，可以设阈值 |
+| `cosine` | `vector` 模式 | 余弦相似度，越接近 1 越相似。可以跨请求比较，可以设阈值 |
 | `bm25` | `keyword` 模式 | 关键字相关度，只能在这一次结果内比较大小 |
-| `rrf` | `hybrid` 模式，或 `vector` 模式涉及用不同向量模型的知识库，或一起检索的知识库重排序设置不同 | 按名次融合得到，只表示先后顺序，数值本身没有意义 |
-| `rerank` | 经过重排序，且涉及的知识库用同一个重排序模型 | 重排序模型给出的相关度，越高越相关。同一个模型下可以跨请求比较 |
+| `rrf` | `hybrid` 模式且没有重排序 | 向量、关键字两路按名次融合得到，只表示先后顺序，数值本身没有意义 |
+| `rerank` | 经过重排序 | 重排序模型给出的相关度，越高越相关。同一个模型下可以跨请求比较 |
 
-**同时检索多个知识库时**：所有库的结果放在一起按相关度排序，与 `kb_ids` 的先后顺序无关。`hybrid` 模式把各库的向量结果和关键字结果统一融合，跨库效果与只查一个库基本相同。各库的重排序模型不同（或有的库没设置）时，各组分别排序后再按名次融合，`score_type` 为 `rrf`。
+### 返回多少条
+
+由每个知识库自己的设置决定（知识库「设置 → 召回数量」，新建时默认召回 30 条、返回 10 条）：
+
+1. 每个知识库先找出「召回数量」条候选；设置了重排序模型的，用它重新打分。
+2. 每个知识库最多保留自己的「返回数量」条。
+3. 所有知识库的结果放在一起，按分数从高到低排序，取前 N 条返回。N 是这些知识库「返回数量」中的最大值。
+
+所以同时查多个库时，不保证每个库都有结果，留下的都是分数最高的。排序与 `kb_ids` 的先后顺序无关。
+
+各知识库应使用同一个向量模型和同一个重排序模型，分数才能直接比较。用了不同模型时平台仍然按分数排，并在 `warnings` 里提示。
 
 ## 4. 取切片的上下文
 
@@ -219,9 +229,9 @@ import httpx
 BASE = "http://平台地址:8200/open/v1"
 HEADERS = {"Authorization": "Bearer kb-…"}
 
-def search(query: str, kb_ids: list[str] | None = None, top_k: int = 10, mode: str = "hybrid") -> list[dict]:
-    """kb_ids 不传时检索密钥能访问的全部知识库。"""
-    body = {"query": query, "top_k": top_k, "mode": mode}
+def search(query: str, kb_ids: list[str] | None = None, mode: str = "hybrid") -> list[dict]:
+    """kb_ids 不传时检索密钥能访问的全部知识库。返回多少条由知识库的设置决定。"""
+    body = {"query": query, "mode": mode}
     if kb_ids:
         body["kb_ids"] = kb_ids
     response = httpx.post(f"{BASE}/retrieval/search", headers=HEADERS, json=body, timeout=30)
@@ -230,6 +240,6 @@ def search(query: str, kb_ids: list[str] | None = None, top_k: int = 10, mode: s
         raise RuntimeError(f"检索失败：{error['code']} {error['message']}")
     return response.json()["results"]
 
-for hit in search("划线机中转台卡料怎么处理", ["3f2a…"], top_k=5):
+for hit in search("划线机中转台卡料怎么处理", ["3f2a…"]):
     print(hit["doc_name"], hit["seq"], hit["content"][:60])
 ```
