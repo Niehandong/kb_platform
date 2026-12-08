@@ -244,7 +244,7 @@ def _resolve_kbs(
             400,
             "TOO_MANY_KBS",
             f"这把密钥能访问 {len(kbs)} 个知识库，一次最多检索 {MAX_KBS} 个。"
-            "请在请求里用 kb_ids 指定，或给密钥限定知识库",
+            "请在「我的密钥」里给这把密钥限定知识库",
             {"accessible": len(kbs), "max": MAX_KBS},
         )
     usable, skipped = [], []

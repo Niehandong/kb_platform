@@ -1,9 +1,9 @@
-"""召回接口的请求与响应结构。"""
+"""召回接口与召回测试的请求、响应结构。"""
 
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.kb.ingest.vector_store import search_tokens
 
@@ -35,7 +35,38 @@ class SearchFilter(BaseModel):
         return value
 
 
+def _clean_query(value: str) -> str:
+    if not search_tokens(value):
+        raise ValueError("查询文本没有可检索的内容")
+    return value.strip()
+
+
+class OpenSearchIn(BaseModel):
+    """召回接口的请求（设计文档第 21 章）：只有 query。查哪些知识库由密钥决定，怎么查、返回多少条由知识库设置决定。"""
+
+    model_config = ConfigDict(json_schema_extra={"example": {"query": "划线机卡料怎么处理"}})
+
+    query: str = Field(min_length=1, max_length=2000, description="要问的问题")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _only_query(cls, data: Any) -> Any:
+        # 不悄悄忽略多余的字段：调用方以为在限定知识库，实际却查了全部，比报错更危险
+        if isinstance(data, dict):
+            extra = sorted(k for k in data if k != "query")
+            if extra:
+                raise ValueError(f"召回接口只接受 query 一个字段，不再支持：{'、'.join(extra)}")
+        return data
+
+    @field_validator("query")
+    @classmethod
+    def _check_query(cls, value: str) -> str:
+        return _clean_query(value)
+
+
 class SearchIn(BaseModel):
+    """检索的完整参数：管理界面的召回测试使用；召回接口的请求换算成它（只有 query，其余取默认值）。"""
+
     query: str = Field(min_length=1, max_length=2000, description="查询文本")
     kb_ids: list[str] | None = Field(
         default=None,
@@ -77,9 +108,7 @@ class SearchIn(BaseModel):
     @field_validator("query")
     @classmethod
     def _check_query(cls, value: str) -> str:
-        if not search_tokens(value):
-            raise ValueError("查询文本没有可检索的内容")
-        return value.strip()
+        return _clean_query(value)
 
     @field_validator("kb_ids")
     @classmethod
@@ -123,7 +152,6 @@ class SearchOut(BaseModel):
     warnings: list[str] = Field(
         default_factory=list, description="不影响返回结果的问题，例如重排序模型暂时不可用、本次没有重排序"
     )
-
 
 
 class OpenKbOut(BaseModel):

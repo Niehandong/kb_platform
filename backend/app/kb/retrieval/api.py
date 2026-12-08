@@ -11,7 +11,7 @@ from app.common.errors import AppError
 from app.kb.models import KB_DELETING, Chunk, Document, KnowledgeBase
 from app.kb.permissions import RESOURCE_TYPE
 from app.kb.retrieval import service
-from app.kb.retrieval.schemas import NeighborsOut, OpenChunkOut, OpenKbOut, SearchIn, SearchOut
+from app.kb.retrieval.schemas import NeighborsOut, OpenChunkOut, OpenKbOut, OpenSearchIn, SearchIn, SearchOut
 
 open_router = APIRouter(tags=["对外接口"])
 console_router = APIRouter(tags=["召回测试"])
@@ -23,15 +23,16 @@ MAX_NEIGHBORS = 5
     "/retrieval/search",
     response_model=SearchOut,
     summary="检索",
-    description="指定知识库时，只要其中一个不存在、没有权限或暂时不能检索，整个请求报错并列出是哪些；"
-    "不指定时在这把密钥能访问的全部知识库中检索（最多 20 个），暂时不能检索的跳过并在 skipped 中说明。"
-    "平台不做重排序，返回的是召回的候选。",
+    description="请求体只有 query。在这把密钥能访问的全部知识库中检索（即所属账号当前的权限，密钥限定了知识库时取交集，"
+    "最多 20 个），暂时不能检索的跳过并在 skipped 中说明。检索方式为融合检索；知识库设置了重排序模型时会重排序；"
+    "返回多少条由各知识库的「召回数量」「返回数量」决定。",
 )
-def search(body: SearchIn, caller: Caller, db: Db) -> SearchOut:
-    return service.search(db, caller.account, body, caller.key_id, caller.allowed(RESOURCE_TYPE))
+def search(body: OpenSearchIn, caller: Caller, db: Db) -> SearchOut:
+    params = SearchIn(query=body.query)
+    return service.search(db, caller.account, params, caller.key_id, caller.allowed(RESOURCE_TYPE))
 
 
-@console_router.post("/recall-test", response_model=SearchOut, summary="召回测试，参数与召回接口相同")
+@console_router.post("/recall-test", response_model=SearchOut, summary="召回测试：可以指定知识库和检索方式，用于调试")
 def recall_test(body: SearchIn, account: CurrentAccount, db: Db) -> SearchOut:
     return service.search(db, account, body, None)
 
@@ -102,9 +103,7 @@ def _get_chunk(db: Session, kb_id: str, chunk_id: str) -> tuple[Chunk, str]:
     return row[0], row[1]
 
 
-@open_router.get(
-    "/knowledge-bases/{kb_id}/chunks/{chunk_id}", response_model=OpenChunkOut, summary="按切片 ID 取原文"
-)
+@open_router.get("/knowledge-bases/{kb_id}/chunks/{chunk_id}", response_model=OpenChunkOut, summary="按切片 ID 取原文")
 def get_chunk(kb_id: str, chunk_id: str, caller: Caller, db: Db) -> OpenChunkOut:
     _require_kb(db, caller, kb_id)
     return _chunk_out(*_get_chunk(db, kb_id, chunk_id))
@@ -127,9 +126,7 @@ def get_neighbors(
     chunk, doc_name = _get_chunk(db, kb_id, chunk_id)
     same_doc = _visible_chunks(kb_id).where(Chunk.doc_id == chunk.doc_id)
     # 按序号取紧邻的若干个；中间有停用的切片时跳过它们
-    previous = db.execute(
-        same_doc.where(Chunk.seq < chunk.seq).order_by(Chunk.seq.desc()).limit(before)
-    ).all()
+    previous = db.execute(same_doc.where(Chunk.seq < chunk.seq).order_by(Chunk.seq.desc()).limit(before)).all()
     following = db.execute(same_doc.where(Chunk.seq > chunk.seq).order_by(Chunk.seq).limit(after)).all()
     return NeighborsOut(
         before=[_chunk_out(c, name) for c, name in reversed(previous)],
