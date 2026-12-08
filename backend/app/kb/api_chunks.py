@@ -1,5 +1,9 @@
 """切片的手工维护：修改正文、停用启用、新增、删除。
 
+父子分段的文档，父段和子段都可以维护（设计文档 22.7 节）：
+- 父段不进 Milvus，改父段只影响它的子段：改正文时可以按新正文重新生成子段，停用启用时子段跟着变。
+- 子段进 Milvus，和通用切片一样维护；父段的最后一个子段不能删。
+
 可以维护两种切片：
 - 已入库的（文档状态为「可用」）：修改立刻同步到 Milvus，下一次检索就生效。
 - 待确认的（文档状态为「待确认」）：只改数据库，确认入库时按改过的内容处理。
@@ -10,7 +14,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
@@ -19,9 +23,14 @@ from app.common.db import new_id
 from app.common.errors import AppError
 from app.kb.api_documents import chunk_out, get_document
 from app.kb.ingest import vector_store
+from app.kb.ingest.chunking import PARENT_CHILD, ChunkConfig, clean_text, split_text
+from app.kb.ingest.tasks import child_chunks, index_metadata
 from app.kb.models import (
     DOC_PENDING_CONFIRM,
     DOC_READY,
+    KIND_CHILD,
+    KIND_CHUNK,
+    KIND_PARENT,
     ORIGIN_MANUAL,
     SYNC_PENDING,
     SYNC_SYNCED,
@@ -30,7 +39,7 @@ from app.kb.models import (
     KnowledgeBase,
 )
 from app.kb.schemas import ChunkCreateIn, ChunkOut, ChunkUpdateIn
-from app.modelhub.embedding import EmbeddingError, embed_query
+from app.modelhub.embedding import EmbeddingError, embed_texts
 from app.modelhub.service import spec_for
 
 logger = logging.getLogger(__name__)
@@ -70,16 +79,20 @@ def _load(db: Session, account: Account, chunk_id: str) -> tuple[Chunk, Document
 
 
 def _clean(content: str) -> str:
-    content = content.strip()
+    content = clean_text(content).strip()
     if not vector_store.search_tokens(content):
         raise AppError(400, "INVALID_PARAM", "切片正文没有可检索的内容")
     return content
 
 
-def _vector(db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str) -> list[float]:
+def _vectors(db: Session, kb: KnowledgeBase, doc: Document, chunks: list[Chunk]) -> list[list[float]]:
+    if not chunks:
+        return []
     try:
         spec = spec_for(db, kb.embedding_model_id)
-        return embed_query(vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec)
+        return embed_texts(
+            [vector_store.embedding_text(doc.name, c.meta.get("heading_path"), c.content) for c in chunks], spec
+        )
     except EmbeddingError as exc:
         logger.warning("切片向量化失败：%s", exc)
         raise AppError(503, "EMBEDDING_UNAVAILABLE", f"向量模型暂时不能调用，修改未保存：{exc}") from exc
@@ -95,38 +108,101 @@ def _milvus(action, db: Session) -> None:
         raise AppError(503, "VECTOR_STORE_UNAVAILABLE", "向量库暂时不可用，修改未保存") from exc
 
 
-def _row(chunk: Chunk, doc: Document, vector: list[float]) -> dict[str, Any]:
-    return vector_store.build_row(
-        chunk_id=chunk.id,
-        doc_id=doc.id,
-        seq=chunk.seq,
-        content=chunk.content,
-        doc_name=doc.name,
-        metadata=chunk.meta,
-        enabled=chunk.enabled and doc.enabled,
-        vector=vector,
-    )
+def _parent_enabled(db: Session, chunk: Chunk) -> bool:
+    return bool(db.scalar(select(Chunk.enabled).where(Chunk.id == chunk.parent_id))) if chunk.parent_id else True
 
 
-def _shift(db: Session, doc: Document, generation: int, from_seq: int, delta: int) -> list[dict[str, Any]]:
-    """把序号不小于 from_seq 的切片整体前移或后移，返回它们在 Milvus 中需要更新的序号。"""
-    moved = list(
-        db.scalars(select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation, Chunk.seq >= from_seq))
-    )
+def _rows(db: Session, kb: KnowledgeBase, doc: Document, chunks: list[Chunk], parent_enabled: bool) -> list[dict]:
+    """要写进 Milvus 的整行（含向量）。chunks 是通用切片或同一父段下的子段。"""
+    return [
+        vector_store.build_row(
+            chunk_id=c.id,
+            doc_id=doc.id,
+            seq=c.seq,
+            content=c.content,
+            doc_name=doc.name,
+            metadata=index_metadata(c),
+            enabled=c.enabled and parent_enabled and doc.enabled,
+            vector=vector,
+        )
+        for c, vector in zip(chunks, _vectors(db, kb, doc, chunks), strict=True)
+    ]
+
+
+def _siblings(doc: Document, generation: int, parent_id: str | None):
+    """同一层的切片：通用切片和父段是文档的顶层，子段是同一父段下的。"""
+    level = Chunk.parent_id == parent_id if parent_id else Chunk.parent_id.is_(None)
+    return select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation, level)
+
+
+def _shift(
+    db: Session, doc: Document, generation: int, parent_id: str | None, from_seq: int, delta: int
+) -> list[dict[str, Any]]:
+    """把同一层里序号不小于 from_seq 的切片整体前移或后移，返回 Milvus 中需要更新序号的（父段不在 Milvus）。"""
+    moved = list(db.scalars(_siblings(doc, generation, parent_id).where(Chunk.seq >= from_seq)))
     for chunk in moved:
         chunk.seq += delta
-    return [{"chunk_id": c.id, "seq": c.seq} for c in moved]
+    return [{"chunk_id": c.id, "seq": c.seq} for c in moved if c.kind != KIND_PARENT]
 
 
-@router.patch("/chunks/{chunk_id}", response_model=ChunkOut, summary="修改切片正文，或停用、启用切片")
+def _children(db: Session, parent: Chunk) -> list[Chunk]:
+    return list(db.scalars(select(Chunk).where(Chunk.parent_id == parent.id).order_by(Chunk.seq)))
+
+
+def _split_children(doc: Document, content: str) -> list[str]:
+    config = ChunkConfig.model_validate(doc.chunk_config)
+    texts = split_text(content, config.child_separator, config.child_max_length)
+    if not texts:
+        raise AppError(400, "INVALID_PARAM", "按子段规则切不出有内容的子段")
+    return texts
+
+
+def _regenerate_children(
+    db: Session, kb: KnowledgeBase, doc: Document, parent: Chunk, scope: str, discard_edits: bool
+) -> list[str]:
+    """按父段的新正文重新切出子段，旧子段整体替换。返回被替换掉的旧子段编号。"""
+    old = _children(db, parent)
+    edited = sum(c.is_edited or c.origin == ORIGIN_MANUAL for c in old)
+    if edited and not discard_edits:
+        raise AppError(
+            409,
+            "EDITS_WILL_BE_LOST",
+            f"这个父段下有 {edited} 个手工修改或新增的子段，重新生成后它们将被覆盖。确认要继续请勾选「丢弃手工修改」",
+            {"edited_chunks": edited},
+        )
+    new = child_chunks(parent, _split_children(doc, parent.content))
+    old_ids = [c.id for c in old]
+    db.execute(delete(Chunk).where(Chunk.id.in_(old_ids)))
+    db.add_all(new)
+    db.flush()
+    if scope == ACTIVE:
+        rows = _rows(db, kb, doc, new, parent.enabled)
+
+        def write() -> None:
+            vector_store.delete_chunks(kb.collection_name, old_ids)
+            vector_store.insert_rows(kb.collection_name, rows)
+
+        _milvus(write, db)
+        for c in new:
+            c.sync_status = SYNC_SYNCED
+    return old_ids
+
+
+@router.patch(
+    "/chunks/{chunk_id}",
+    response_model=ChunkOut,
+    summary="修改切片正文，或停用、启用切片",
+    description="父段：改正文时 regenerate_children 为真（默认）则按新正文重新生成子段，覆盖手工改过的子段前要求确认；"
+    "停用、启用父段时子段跟着变，启用后各子段恢复自己的状态。",
+)
 def update_chunk(chunk_id: str, body: ChunkUpdateIn, account: CurrentAccount, db: Db) -> ChunkOut:
     chunk, doc, kb, scope = _load(db, account, chunk_id)
-    detail: dict[str, Any] = {"document": doc.name, "seq": chunk.seq}
+    detail: dict[str, Any] = {"document": doc.name, "seq": chunk.seq, "kind": chunk.kind}
 
     content_changed = body.content is not None and _clean(body.content) != chunk.content
     enabled_changed = body.enabled is not None and body.enabled != chunk.enabled
     if not (content_changed or enabled_changed):
-        return chunk_out(chunk)
+        return _out(db, chunk)
 
     if content_changed:
         assert body.content is not None
@@ -142,63 +218,98 @@ def update_chunk(chunk_id: str, body: ChunkUpdateIn, account: CurrentAccount, db
         chunk.enabled = body.enabled
     chunk.updated_by = account.id
 
-    if scope == ACTIVE:
+    if chunk.kind == KIND_PARENT:
+        regenerated = content_changed and body.regenerate_children
+        if regenerated:
+            detail["regenerated_children"] = len(_regenerate_children(db, kb, doc, chunk, scope, body.discard_edits))
+        if enabled_changed and scope == ACTIVE:
+            # 子段在 Milvus 里的启用状态跟着父段；新生成的子段已按父段状态写入
+            fields = [
+                {"chunk_id": c.id, "enabled": c.enabled and chunk.enabled and doc.enabled} for c in _children(db, chunk)
+            ]
+            _milvus(lambda: vector_store.update_fields(kb.collection_name, fields), db)
+    elif scope == ACTIVE:
+        parent_enabled = _parent_enabled(db, chunk)
         if content_changed:
             # 正文变了要重新向量化，整行覆盖
-            row = _row(chunk, doc, _vector(db, kb, doc, chunk.meta, chunk.content))
-            _milvus(lambda: vector_store.upsert_rows(kb.collection_name, [row]), db)
+            rows = _rows(db, kb, doc, [chunk], parent_enabled)
+            _milvus(lambda: vector_store.upsert_rows(kb.collection_name, rows), db)
         else:
-            fields = [{"chunk_id": chunk.id, "enabled": chunk.enabled and doc.enabled}]
+            fields = [{"chunk_id": chunk.id, "enabled": chunk.enabled and parent_enabled and doc.enabled}]
             _milvus(lambda: vector_store.update_fields(kb.collection_name, fields), db)
         chunk.sync_status = SYNC_SYNCED
     log_operation(db, account.id, "chunk.update", "chunk", chunk.id, kb_id=kb.id, detail=detail)
     db.commit()
-    return chunk_out(chunk)
+    return _out(db, chunk)
 
 
-@router.post("/documents/{doc_id}/chunks", response_model=ChunkOut, summary="手工新增一个切片")
+def _out(db: Session, chunk: Chunk) -> ChunkOut:
+    return chunk_out(chunk, _children(db, chunk) if chunk.kind == KIND_PARENT else None)
+
+
+@router.post(
+    "/documents/{doc_id}/chunks",
+    response_model=ChunkOut,
+    summary="手工新增一个切片",
+    description="通用分段：新增切片。父子分段：不填 parent_id 时新增父段，并按子段规则自动切出子段；"
+    "填 parent_id 时在该父段下新增子段。",
+)
 def create_chunk(doc_id: str, body: ChunkCreateIn, account: CurrentAccount, db: Db) -> ChunkOut:
     doc, kb = get_document(db, account, doc_id, LEVEL_EDIT)
     # 文档待确认时加到正在准备的版本里，否则加到已入库的版本里
     generation = doc.generation + 1 if doc.status == DOC_PENDING_CONFIRM else doc.generation
     scope = _scope(doc, generation)
     content = _clean(body.content)
+    parent_child = doc.chunk_config.get("mode") == PARENT_CHILD
 
-    count = (
-        db.scalar(select(func.count()).select_from(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation))
-        or 0
-    )
+    parent: Chunk | None = None
+    if body.parent_id:
+        parent = db.get(Chunk, body.parent_id)
+        if parent is None or parent.doc_id != doc.id or parent.generation != generation or parent.kind != KIND_PARENT:
+            raise AppError(404, "NOT_FOUND", "父段不存在")
+    kind = KIND_CHILD if parent else (KIND_PARENT if parent_child else KIND_CHUNK)
+    parent_id = parent.id if parent else None
+
+    count = db.scalar(select(func.count()).select_from(_siblings(doc, generation, parent_id).subquery())) or 0
     position = count if body.position is None else min(body.position, count)
-    moved = _shift(db, doc, generation, position, +1)
+    moved = _shift(db, doc, generation, parent_id, position, +1)
     chunk = Chunk(
         id=new_id(),
         kb_id=kb.id,
         doc_id=doc.id,
         generation=generation,
+        kind=kind,
+        parent_id=parent_id,
         seq=position,
         content=content,
         char_count=len(content),
         enabled=True,
         is_edited=False,
         origin=ORIGIN_MANUAL,
-        meta={"heading_path": None, "page": None, "tags": doc.tags},
+        meta={"tags": doc.tags},
         sync_status=SYNC_PENDING,
         updated_by=account.id,
     )
     db.add(chunk)
     db.flush()
-    doc.chunk_count = count + 1
+    children = child_chunks(chunk, _split_children(doc, content)) if kind == KIND_PARENT else []
+    db.add_all(children)
+    db.flush()
+    if kind != KIND_CHILD:
+        doc.chunk_count = count + 1
 
     if scope == ACTIVE:
-        row = _row(chunk, doc, _vector(db, kb, doc, chunk.meta, content))
+        indexed = children if kind == KIND_PARENT else [chunk]
+        rows = _rows(db, kb, doc, indexed, parent.enabled if parent else True)
 
         def write() -> None:
-            vector_store.insert_rows(kb.collection_name, [row])
+            vector_store.insert_rows(kb.collection_name, rows)
             if moved:
                 vector_store.update_fields(kb.collection_name, moved)
 
         _milvus(write, db)
-        chunk.sync_status = SYNC_SYNCED
+        for c in [chunk, *children]:
+            c.sync_status = SYNC_SYNCED
     log_operation(
         db,
         account.id,
@@ -206,41 +317,50 @@ def create_chunk(doc_id: str, body: ChunkCreateIn, account: CurrentAccount, db: 
         "chunk",
         chunk.id,
         kb_id=kb.id,
-        detail={"document": doc.name, "seq": position, "content": content[:_LOG_TEXT_LIMIT]},
+        detail={"document": doc.name, "seq": position, "kind": kind, "content": content[:_LOG_TEXT_LIMIT]},
     )
     db.commit()
-    return chunk_out(chunk)
+    return _out(db, chunk)
 
 
-@router.delete("/chunks/{chunk_id}", summary="删除切片，不可恢复")
+@router.delete(
+    "/chunks/{chunk_id}",
+    summary="删除切片，不可恢复",
+    description="删除父段时连同子段一起删除。文档的最后一个切片（父段）、父段的最后一个子段不能删。",
+)
 def delete_chunk(chunk_id: str, account: CurrentAccount, db: Db) -> dict:
     chunk, doc, kb, scope = _load(db, account, chunk_id)
-    remaining = (
-        db.scalar(
-            select(func.count())
-            .select_from(Chunk)
-            .where(Chunk.doc_id == doc.id, Chunk.generation == chunk.generation, Chunk.id != chunk.id)
-        )
-        or 0
-    )
+    others = _siblings(doc, chunk.generation, chunk.parent_id).where(Chunk.id != chunk.id)
+    remaining = db.scalar(select(func.count()).select_from(others.subquery())) or 0
+    if remaining == 0 and chunk.kind == KIND_CHILD:
+        raise AppError(400, "LAST_CHILD", "这是父段的最后一个子段，不能删除；不需要这段内容请删除父段")
     if remaining == 0:
         raise AppError(400, "LAST_CHUNK", "这是文档的最后一个切片，不能删除；不需要这份文档请直接删除文档")
 
-    detail = {"document": doc.name, "seq": chunk.seq, "content": chunk.content[:_LOG_TEXT_LIMIT]}
-    removed_id, removed_seq, generation = chunk.id, chunk.seq, chunk.generation
-    db.delete(chunk)
+    detail = {"document": doc.name, "seq": chunk.seq, "kind": chunk.kind, "content": chunk.content[:_LOG_TEXT_LIMIT]}
+    removed_ids = [c.id for c in _children(db, chunk)] if chunk.kind == KIND_PARENT else [chunk.id]
+    removed_id, removed_seq, generation, parent_id, kind = (
+        chunk.id,
+        chunk.seq,
+        chunk.generation,
+        chunk.parent_id,
+        chunk.kind,
+    )
+    db.execute(delete(Chunk).where(or_(Chunk.id == chunk.id, Chunk.parent_id == chunk.id)))
     db.flush()
-    moved = _shift(db, doc, generation, removed_seq + 1, -1)
-    doc.chunk_count = remaining
+    db.expire_all()
+    moved = _shift(db, doc, generation, parent_id, removed_seq + 1, -1)
+    if kind != KIND_CHILD:
+        doc.chunk_count = remaining
 
     if scope == ACTIVE:
 
         def write() -> None:
-            vector_store.delete_chunks(kb.collection_name, [removed_id])
+            vector_store.delete_chunks(kb.collection_name, removed_ids)
             if moved:
                 vector_store.update_fields(kb.collection_name, moved)
 
         _milvus(write, db)
     log_operation(db, account.id, "chunk.delete", "chunk", removed_id, kb_id=kb.id, detail=detail)
     db.commit()
-    return {"removed": 1}
+    return {"removed": len(removed_ids) + (1 if kind == KIND_PARENT else 0)}

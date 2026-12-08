@@ -163,8 +163,15 @@ class DocumentUpdateIn(BaseModel):
 class ChunkUpdateIn(BaseModel):
     content: str | None = Field(default=None, min_length=1, max_length=4000)
     enabled: bool | None = None
+    regenerate_children: bool = Field(
+        default=True, description="只对父段有效：改正文后按新正文重新生成子段，旧子段整体替换"
+    )
+    discard_edits: bool = Field(default=False, description="重新生成子段时，确认覆盖手工修改或新增的子段")
 
 
 class ChunkCreateIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+    parent_id: str | None = Field(
+        default=None, description="父子分段：填了在这个父段下新增子段；不填则新增父段并自动切出子段"
+    )
     position: int | None = Field(default=None, ge=0, description="插入到这个序号的位置，其后的切片顺延；不填则加在最后")
