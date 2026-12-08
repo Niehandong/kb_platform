@@ -15,8 +15,8 @@ from sqlalchemy import exists, func, select
 from app.audit.api import account_names, check_scope
 from app.auth.public import LEVEL_MANAGE, Account, CurrentAccount, Db, key_names, require_level
 from app.common.errors import AppError
-from app.kb.models import Chunk, Document, RetrievalLog, RetrievalLogHit
-from app.kb.retrieval.detail import ChunkState, build_detail, can_open
+from app.kb.models import Chunk, Document, KnowledgeBase, RetrievalLog, RetrievalLogHit
+from app.kb.retrieval.detail import ChunkState, build_detail, can_open, readable_kbs
 
 router = APIRouter(tags=["日志"])
 
@@ -28,6 +28,9 @@ class RetrievalLogOut(BaseModel):
     account_name: str
     via_api_key: bool
     kb_ids: list[str]
+    kb_names: list[str] = Field(
+        description="与 kb_ids 一一对应的知识库当前名称；已删除为「（已删除）」，查看人无权读取为「（无权查看）」"
+    )
     query: str
     mode: str
     top_k: int
@@ -94,7 +97,23 @@ def _check_list_scope(
     check_scope(db, account, kb_id)
 
 
-def _log_out(log: RetrievalLog, names: dict[str, str], keys: dict[str, str]) -> dict[str, Any]:
+def kb_names(db: Db, account: Account, logs: list[RetrievalLog]) -> dict[str, str]:
+    """检索记录里出现的知识库编号到显示名称（19.2 节）。"""
+    kb_ids = {kb_id for log in logs for kb_id in log.kb_ids or []}
+    if not kb_ids:
+        return {}
+    current = dict(db.execute(select(KnowledgeBase.id, KnowledgeBase.name).where(KnowledgeBase.id.in_(kb_ids))).all())
+    readable = readable_kbs(db, account, kb_ids)
+    names: dict[str, str] = {}
+    for kb_id in kb_ids:
+        if kb_id not in current:
+            names[kb_id] = "（已删除）"
+        else:
+            names[kb_id] = current[kb_id] if kb_id in readable else "（无权查看）"
+    return names
+
+
+def _log_out(log: RetrievalLog, names: dict[str, str], keys: dict[str, str], kbs: dict[str, str]) -> dict[str, Any]:
     return {
         "id": log.id,
         "created_at": log.created_at,
@@ -102,6 +121,7 @@ def _log_out(log: RetrievalLog, names: dict[str, str], keys: dict[str, str]) -> 
         "account_name": names.get(log.account_id, "（已不存在）"),
         "via_api_key": log.api_key_id is not None,
         "kb_ids": log.kb_ids,
+        "kb_names": [kbs.get(kb_id, "（已删除）") for kb_id in log.kb_ids or []],
         "query": log.query,
         "mode": log.mode,
         "top_k": log.top_k,
@@ -185,7 +205,8 @@ def list_retrievals(
     )
     names = account_names(db, {log.account_id for log in logs})
     keys = key_names(db, {log.api_key_id for log in logs})
-    return RetrievalLogPage(total=total, items=[RetrievalLogOut(**_log_out(log, names, keys)) for log in logs])
+    kbs = kb_names(db, account, logs)
+    return RetrievalLogPage(total=total, items=[RetrievalLogOut(**_log_out(log, names, keys, kbs)) for log in logs])
 
 
 @router.get("/logs/retrievals/{retrieval_id}", response_model=RetrievalDetailOut, summary="检索记录详情")
@@ -195,4 +216,5 @@ def get_retrieval(retrieval_id: str, account: CurrentAccount, db: Db) -> Retriev
         raise AppError(404, "NOT_FOUND", "检索记录不存在")
     names = account_names(db, {log.account_id})
     keys = key_names(db, {log.api_key_id})
-    return RetrievalDetailOut(**{**_log_out(log, names, keys), **build_detail(db, account, log)})
+    kbs = kb_names(db, account, [log])
+    return RetrievalDetailOut(**{**_log_out(log, names, keys, kbs), **build_detail(db, account, log)})
