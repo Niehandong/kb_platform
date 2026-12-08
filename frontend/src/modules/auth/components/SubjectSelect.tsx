@@ -9,9 +9,18 @@ interface Props {
   kinds?: ("account" | "group")[];
   multiple?: boolean;
   placeholder?: string;
+  /** 可以清空（用作筛选条件时） */
+  allowClear?: boolean;
 }
 
-export default function SubjectSelect({ value, onChange, kinds = ["group", "account"], multiple, placeholder }: Props) {
+export default function SubjectSelect({
+  value,
+  onChange,
+  kinds = ["group", "account"],
+  multiple,
+  placeholder,
+  allowClear,
+}: Props) {
   const [options, setOptions] = useState<{ label: string; options: { value: string; label: string }[] }[]>([]);
   const [loading, setLoading] = useState(false);
   const timer = useRef<number>();
@@ -53,6 +62,7 @@ export default function SubjectSelect({ value, onChange, kinds = ["group", "acco
   return (
     <Select
       showSearch
+      allowClear={allowClear}
       mode={multiple ? "multiple" : undefined}
       value={value}
       onChange={onChange}

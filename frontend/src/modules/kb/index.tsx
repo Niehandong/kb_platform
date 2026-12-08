@@ -1,13 +1,14 @@
-// 知识库模块的前端：知识库、文档、召回测试、检索记录。
-import { DatabaseOutlined, HistoryOutlined, SearchOutlined } from "@ant-design/icons";
+// 知识库模块的前端：知识库、文档、召回测试、检索记录（我的、全平台）。
+import { DatabaseOutlined, FileSearchOutlined, HistoryOutlined, SearchOutlined } from "@ant-design/icons";
 import { FrontendModule } from "../types";
-import { RetrievalLogTable } from "./components/RetrievalLogTable";
+import AllRetrievals from "./pages/AllRetrievals";
 import DocDetail from "./pages/DocDetail";
 import KbDetail from "./pages/KbDetail";
 import KbList from "./pages/KbList";
 import MyRetrievals from "./pages/MyRetrievals";
 import RecallTest from "./pages/RecallTest";
 import RetrievalDetail from "./pages/RetrievalDetail";
+import { parseSource, sourceMenu } from "./retrievalSource";
 
 const kbModule: FrontendModule = {
   name: "kb",
@@ -24,7 +25,10 @@ const kbModule: FrontendModule = {
     { path: "/my-retrievals", element: <MyRetrievals /> },
     { path: "/retrievals/:retrievalId", element: <RetrievalDetail /> },
   ],
-  menuAliases: { "/doc": "/kb", "/retrievals": "/my-retrievals" },
-  logTabs: [{ key: "retrievals", label: "检索记录", children: <RetrievalLogTable /> }],
+  adminMenu: [{ key: "/retrievals", icon: <FileSearchOutlined />, label: "检索记录" }],
+  adminRoutes: [{ path: "/retrievals", element: <AllRetrievals /> }],
+  menuAliases: { "/doc": "/kb" },
+  // 检索详情页按来源高亮（19.2 节）
+  menuFor: (pathname, search) => (pathname.startsWith("/retrievals/") ? sourceMenu(parseSource(search)) : undefined),
 };
 export default kbModule;

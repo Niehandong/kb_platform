@@ -217,4 +217,7 @@ def get_retrieval(retrieval_id: str, account: CurrentAccount, db: Db) -> Retriev
     names = account_names(db, {log.account_id})
     keys = key_names(db, {log.api_key_id})
     kbs = kb_names(db, account, [log])
-    return RetrievalDetailOut(**{**_log_out(log, names, keys, kbs), **build_detail(db, account, log)})
+    out = {**_log_out(log, names, keys, kbs), **build_detail(db, account, log)}
+    # 详情按查看人的权限隐藏了部分知识库，名称跟着隐藏后的 kb_ids 对齐
+    out["kb_names"] = [kbs.get(kb_id, "（已删除）") for kb_id in out["kb_ids"]]
+    return RetrievalDetailOut(**out)

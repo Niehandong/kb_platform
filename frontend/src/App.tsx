@@ -29,7 +29,7 @@ import SystemStatus from "./platform/pages/SystemStatus";
 // 平台公共部分的管理页面
 const PLATFORM_ADMIN_MENU: MenuEntry[] = [
   { key: "/models", icon: <ApiOutlined />, label: "模型连接" },
-  { key: "/logs", icon: <AuditOutlined />, label: "日志" },
+  { key: "/logs", icon: <AuditOutlined />, label: "操作日志" },
   { key: "/system", icon: <DashboardOutlined />, label: "系统状态" },
 ];
 
@@ -53,7 +53,7 @@ function useHome() {
 function Shell() {
   const { account, signOut } = useAuth();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const modules = useModules();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
   const [openKeys, setOpenKeys] = useState<string[]>([ADMIN_GROUP]);
@@ -74,8 +74,15 @@ function Shell() {
       : []),
   ];
   const aliases: Record<string, string> = Object.assign({}, ...modules.map((m) => m.menuAliases ?? {}));
+  // 菜单高亮：路径正好是某个菜单项就是它；否则先问模块（可按查询参数区分），再按路径第一段找别名
   const first = `/${pathname.split("/")[1]}`;
-  const selected = aliases[first] ?? first;
+  const exact = [...userMenu, ...adminMenu].some((m) => m.key === pathname);
+  const params = new URLSearchParams(search);
+  const selected =
+    (exact ? pathname : undefined) ??
+    modules.map((m) => m.menuFor?.(pathname, params)).find(Boolean) ??
+    aliases[first] ??
+    first;
 
   const adminItem = adminMenu.find((m) => m.key === selected);
   const userItem = userMenu.find((m) => m.key === selected);

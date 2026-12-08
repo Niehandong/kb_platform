@@ -19,10 +19,11 @@ import {
 } from "antd";
 import dayjs from "dayjs";
 import { ReactNode, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { errorText, http } from "../../../api";
 import PageContainer from "../../../platform/components/PageContainer";
 import { DETAIL_STATUS, MODE, RetrievalLog } from "../components/RetrievalLogTable";
+import { parseSource, RetrievalSource } from "../retrievalSource";
 
 type ChunkState = "exists" | "chunk_gone" | "doc_deleted" | "purged";
 
@@ -136,6 +137,8 @@ const score = (s: number) => <span className="num">{s.toFixed(4)}</span>;
 
 export default function RetrievalDetail() {
   const { retrievalId } = useParams();
+  const [params] = useSearchParams();
+  const source = parseSource(params);
   const { message } = App.useApp();
   const [data, setData] = useState<Detail | null>(null);
   const [error, setError] = useState("");
@@ -150,7 +153,10 @@ export default function RetrievalDetail() {
 
   const ranks = useMemo(() => (data ? tracePath(data, traced) : null), [data, traced]);
 
-  if (error) return <Result status="warning" title={error} extra={<Link to="/my-retrievals">我的检索记录</Link>} />;
+  if (error) {
+    const back = backCrumbs(source).find((c) => c.to);
+    return <Result status="warning" title={error} extra={back && <Link to={back.to!}>回到{back.title}</Link>} />;
+  }
   if (!data)
     return (
       <div className="center-spin">
@@ -183,7 +189,7 @@ export default function RetrievalDetail() {
 
   return (
     <PageContainer
-      breadcrumb={[{ title: "检索记录", to: "/my-retrievals" }, { title: data.id }]}
+      breadcrumb={[...backCrumbs(source, data), { title: data.id }]}
       title="检索过程"
       tags={
         <Tag color={status?.color} bordered={false}>
@@ -774,4 +780,19 @@ function tracePath(data: Detail, id: string | null): string | null {
   const final = find(s.final?.list);
   parts.push(final ? `最终第 ${final} 名` : s.rerank?.executed ? "被重排序丢弃" : "未返回");
   return parts.join(" → ");
+}
+
+/** 面包屑按来源回到原来的列表（设计文档 19.2 节） */
+function backCrumbs(source: RetrievalSource, data?: Detail): { title: string; to?: string }[] {
+  if (source.from === "all") return [{ title: "系统管理" }, { title: "检索记录", to: "/retrievals" }];
+  if (source.from === "kb") {
+    const index = data?.kb_ids.indexOf(source.kbId) ?? -1;
+    const name = index >= 0 ? data!.kb_names[index] : "知识库详情";
+    return [
+      { title: "工作台" },
+      { title: "知识库", to: "/kb" },
+      { title: name, to: `/kb/${source.kbId}?tab=retrievals` },
+    ];
+  }
+  return [{ title: "工作台" }, { title: "我的检索记录", to: "/my-retrievals" }];
 }

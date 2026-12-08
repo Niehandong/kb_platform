@@ -24,6 +24,6 @@ export interface FrontendModule {
   adminRoutes?: PageRoute[];
   /** 不在菜单里的页面路径前缀 -> 应高亮的菜单项，例如 /doc -> /kb */
   menuAliases?: Record<string, string>;
-  /** 「日志」页里由这个模块提供的标签页 */
-  logTabs?: { key: string; label: string; children: ReactNode }[];
+  /** 比 menuAliases 更细：按完整路径和查询参数决定高亮哪个菜单项，返回 undefined 表示不管 */
+  menuFor?: (pathname: string, search: URLSearchParams) => string | undefined;
 }

@@ -1,14 +1,18 @@
-// 检索记录表格。kbId 给出时只看这个知识库的；mine 只看自己发起的；docId / chunkId 反查涉及它的检索。
-// 每一行点开是检索记录详情页 /retrievals/:id。
+// 检索记录表格。kbId 给出时只看这个知识库的；mine 只看自己发起的；all 是平台管理员看全平台，可按知识库、调用者筛选；
+// docId / chunkId 反查涉及它的检索。每一行点开是检索记录详情页 /retrievals/:id，链接带上来源（设计文档 19.2 节）。
 import { DatePicker, Input, Select, Space, Table, Tag } from "antd";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { http, Kb } from "../../../api";
 import { Range, rangeParams, time, useLogs } from "../../../platform/components/LogTables";
+import SubjectSelect from "../../auth/components/SubjectSelect";
+import { retrievalLink } from "../retrievalSource";
 
 export interface RetrievalLog {
   id: string;
   created_at: string;
   account_name: string;
+  kb_names: string[];
   via_api_key: boolean;
   api_key_name: string | null;
   trace_id: string | null;
@@ -34,14 +38,18 @@ export const DETAIL_STATUS: Record<string, { text: string; color?: string }> = {
 interface Props {
   kbId?: string;
   mine?: boolean;
+  all?: boolean;
   docId?: string;
   chunkId?: string;
 }
 
 const ID_PATTERN = /^[0-9a-f]{32}$/;
 
-export function RetrievalLogTable({ kbId, mine, docId, chunkId }: Props) {
+export function RetrievalLogTable({ kbId, mine, all, docId, chunkId }: Props) {
   const navigate = useNavigate();
+  const [kbFilter, setKbFilter] = useState<string>();
+  const [accountFilter, setAccountFilter] = useState<string>();
+  const [kbOptions, setKbOptions] = useState<{ value: string; label: string }[]>([]);
   const [status, setStatus] = useState<string>();
   const [keyword, setKeyword] = useState("");
   const [lookup, setLookup] = useState("");
@@ -50,8 +58,15 @@ export function RetrievalLogTable({ kbId, mine, docId, chunkId }: Props) {
   const reverse = Boolean(docId || chunkId);
   // 一个搜索框同时支持检索编号和追踪号：32 位十六进制按检索编号查，其他按追踪号查
   const id = lookup.trim();
+  useEffect(() => {
+    if (!all) return;
+    http
+      .get<Kb[]>("/knowledge-bases")
+      .then((r) => setKbOptions(r.data.map((kb) => ({ value: kb.id, label: kb.name }))));
+  }, [all]);
   const { data, loading, pagination } = useLogs<RetrievalLog>("/logs/retrievals", {
-    kb_id: kbId,
+    kb_id: kbId ?? kbFilter,
+    account_id: accountFilter,
     mine: mine || undefined,
     doc_id: docId,
     chunk_id: chunkId,
@@ -65,13 +80,30 @@ export function RetrievalLogTable({ kbId, mine, docId, chunkId }: Props) {
   return (
     <>
       <Space style={{ marginBottom: 16 }} wrap>
-        <Input.Search
-          allowClear
-          placeholder="检索编号或追踪号"
-          style={{ width: 240 }}
-          onSearch={setLookup}
-        />
+        <Input.Search allowClear placeholder="检索编号或追踪号" style={{ width: 240 }} onSearch={setLookup} />
         <Input.Search allowClear placeholder="查询文本包含" style={{ width: 200 }} onSearch={setKeyword} />
+        {all && (
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="全部知识库"
+            style={{ width: 180 }}
+            options={kbOptions}
+            onChange={setKbFilter}
+          />
+        )}
+        {all && (
+          <div style={{ width: 220 }}>
+            <SubjectSelect
+              kinds={["account"]}
+              allowClear
+              placeholder="全部调用者"
+              value={accountFilter && `account:${accountFilter}`}
+              onChange={(v) => setAccountFilter(typeof v === "string" ? v.replace(/^account:/, "") : undefined)}
+            />
+          </div>
+        )}
         {reverse && (
           <Select
             allowClear
@@ -103,8 +135,11 @@ export function RetrievalLogTable({ kbId, mine, docId, chunkId }: Props) {
         loading={loading}
         dataSource={data.items}
         pagination={pagination}
-        scroll={{ x: 1100 }}
-        onRow={(x) => ({ onClick: () => navigate(`/retrievals/${x.id}`), style: { cursor: "pointer" } })}
+        scroll={{ x: kbId ? 1100 : 1280 }}
+        onRow={(x) => ({
+          onClick: () => navigate(retrievalLink(x.id, all ? { from: "all" } : kbId ? { from: "kb", kbId } : undefined)),
+          style: { cursor: "pointer" },
+        })}
         columns={[
           { title: "时间", width: 140, render: (_, x) => time(x.created_at) },
           ...(mine
@@ -114,6 +149,19 @@ export function RetrievalLogTable({ kbId, mine, docId, chunkId }: Props) {
                   title: "调用者",
                   width: 180,
                   render: (_: unknown, x: RetrievalLog) => x.account_name,
+                },
+              ]),
+          ...(kbId
+            ? []
+            : [
+                {
+                  title: "知识库",
+                  width: 180,
+                  ellipsis: { showTitle: false },
+                  render: (_: unknown, x: RetrievalLog) => {
+                    const text = x.kb_names.join("、");
+                    return <span title={text}>{text}</span>;
+                  },
                 },
               ]),
           {
