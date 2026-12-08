@@ -565,3 +565,19 @@ body {
   word-break: break-word;
   line-height: 1.7;
 }
+
+/* 检索详情：召回与重排序左右对照 */
+.split-panes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}

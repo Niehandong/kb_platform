@@ -10,7 +10,6 @@ import {
   Empty,
   Popover,
   Result,
-  Segmented,
   Space,
   Spin,
   Table,
@@ -495,7 +494,6 @@ function ResultCard({
   traced: string | null;
   multiKb: boolean;
 }) {
-  const [order, setOrder] = useState<"before" | "after">("before");
   const s = data.stages;
   const rerank = s?.rerank;
   const recallType =
@@ -564,116 +562,99 @@ function ResultCard({
     );
   }
 
-  const recallScore = new Map((s?.fusion?.list ?? []).map((x) => [x.rank, x.score]));
-  const total = rerank.list.length;
-  const kept = rerank.list.filter((x) => x.after_rank <= topK).length;
-  const list = [...rerank.list].sort((a, b) =>
-    order === "before" ? a.before_rank - b.before_rank : a.after_rank - b.after_rank,
-  );
+  // 左：送进重排序的全部候选，按召回分数排序；右：重排序后返回的结果，按重排序分数排序
+  const recall = s?.fusion?.list ?? [];
+  const finalList = s?.final?.list ?? [];
+  const kept = new Set(finalList.map((x) => x.chunk_id).filter(Boolean));
+  const keptRanks = new Set(rerank.list.filter((x) => x.after_rank <= topK).map((x) => x.before_rank));
+  const beforeRank = new Map(rerank.list.map((x) => [x.after_rank, x.before_rank]));
+  const isKept = (x: Ranked) => (x.chunk_id ? kept.has(x.chunk_id) : keptRanks.has(x.rank));
+  const rerankType = rerank.score_type === "rerank" ? "重排序分数" : SCORE_TYPE[rerank.score_type];
+  const half = { flex: "1 1 520px", minWidth: 0 };
   return (
-    <Card
-      title="检索结果（召回 → 重排序）"
-      extra={
-        <Segmented
-          size="small"
-          value={order}
-          onChange={(v) => setOrder(v as "before" | "after")}
-          options={[
-            { label: "按召回名次", value: "before" },
-            { label: "按重排序名次", value: "after" },
-          ]}
-        />
-      }
-    >
-      <Space size={[16, 8]} wrap style={{ marginBottom: 12 }}>
-        <span>
-          召回候选 <b className="num">{total}</b> 条，重排序后返回前 <b className="num">{kept}</b> 条，丢弃{" "}
-          <b className="num">{total - kept}</b> 条
-        </span>
-        <span className="legend">
-          <i className="legend-final" />
-          最终返回
-        </span>
-        <span className="legend">
-          <i className="legend-dropped" />
-          被重排序丢弃
-        </span>
-        {rerank.groups.length > 1 && (
-          <span className="muted">涉及 {rerank.groups.length} 组重排序模型，按名次融合</span>
-        )}
-      </Space>
+    <Card title="检索结果（召回 → 重排序）">
       {thresholdNote}
-      <Table<RerankItem>
-        rowKey={(x) => `${x.before_rank}`}
-        size="small"
-        pagination={{
-          pageSize: 30,
-          hideOnSinglePage: true,
-          showSizeChanger: false,
-        }}
-        dataSource={list}
-        onRow={(x) => ({
-          className: rowClass(x.chunk_id, x.hidden, traced, x.after_rank <= topK ? "final" : "dropped"),
-        })}
-        columns={[
-          {
-            title: "结果",
-            width: 120,
-            render: (_, x) =>
-              x.after_rank <= topK ? (
-                <Tag color="green" bordered={false}>
-                  返回第 {x.after_rank} 名
-                </Tag>
-              ) : (
-                <Tag bordered={false}>丢弃</Tag>
-              ),
-          },
-          {
-            title: "召回名次",
-            width: 84,
-            render: (_, x) => <span className="num">{x.before_rank}</span>,
-          },
-          {
-            title: recallType,
-            width: 100,
-            render: (_, x) => (recallScore.has(x.before_rank) ? score(recallScore.get(x.before_rank)!) : null),
-          },
-          {
-            title: "重排序名次",
-            width: 96,
-            render: (_, x) => {
-              const d = x.before_rank - x.after_rank;
-              return (
-                <span className="num">
-                  {x.after_rank}
-                  {d !== 0 && <span className={d > 0 ? "rank-up" : "rank-down"}>{d > 0 ? ` ↑${d}` : ` ↓${-d}`}</span>}
-                </span>
-              );
-            },
-          },
-          {
-            title: rerank.score_type === "rerank" ? "重排序分数" : SCORE_TYPE[rerank.score_type],
-            width: 100,
-            render: (_, x) => score(x.score),
-          },
-          {
-            title: "切片",
-            width: 240,
-            render: (_, x) => chunkCell(x.chunk_id, x.hidden),
-          },
-          ...kbCol,
-          {
-            title: "摘要",
-            ellipsis: { showTitle: false },
-            render: (_, x) => snippet(x.chunk_id),
-          },
-          {
-            title: "切片现状",
-            width: 110,
-            render: (_, x) => stateTag(data, x.chunk_id),
-          },
-        ]}
-      />
+      <div className="split-panes">
+        <div style={half}>
+          <div className="pane-head">
+            <b>召回</b>
+            <span className="num">{recall.length} 条</span>
+            <span className="muted">按{recallType}排序</span>
+            <span className="legend">
+              <i className="legend-final" />
+              进入重排序结果 {keptRanks.size} 条
+            </span>
+            <span className="legend">
+              <i className="legend-dropped" />
+              被丢弃 {recall.length - keptRanks.size} 条
+            </span>
+          </div>
+          <Table<Ranked>
+            rowKey={(x) => `${x.rank}`}
+            size="small"
+            tableLayout="fixed"
+            pagination={{ pageSize: 30, hideOnSinglePage: true, showSizeChanger: false }}
+            dataSource={recall}
+            onRow={(x) => ({ className: rowClass(x.chunk_id, x.hidden, traced, isKept(x) ? "final" : "dropped") })}
+            columns={[
+              { title: "名次", width: 48, render: (_, x) => <span className="num">{x.rank}</span> },
+              { title: recallType, width: 88, render: (_, x) => score(x.score) },
+              {
+                title: "切片",
+                width: 150,
+                render: (_, x) => chunkCell(x.chunk_id, x.hidden),
+              },
+              ...kbCol,
+              { title: "摘要", ellipsis: { showTitle: false }, render: (_, x) => snippet(x.chunk_id) },
+            ]}
+          />
+        </div>
+        <div style={half}>
+          <div className="pane-head">
+            <b>重排序后返回</b>
+            <span className="num">{finalList.length} 条</span>
+            <span className="muted">按{rerankType}排序</span>
+            {rerank.groups.length > 1 && <span className="muted">涉及 {rerank.groups.length} 组重排序模型</span>}
+          </div>
+          <Table<Ranked>
+            rowKey={(x) => `${x.rank}`}
+            size="small"
+            tableLayout="fixed"
+            pagination={false}
+            dataSource={finalList}
+            onRow={(x) => ({ className: rowClass(x.chunk_id, x.hidden, traced, "final") })}
+            columns={[
+              { title: "名次", width: 48, render: (_, x) => <span className="num">{x.rank}</span> },
+              { title: rerankType, width: 88, render: (_, x) => score(x.score) },
+              {
+                title: "召回名次",
+                width: 80,
+                render: (_, x) => {
+                  const b = beforeRank.get(x.rank);
+                  if (b == null) return null;
+                  const d = b - x.rank;
+                  return (
+                    <span className="num">
+                      {b}
+                      {d !== 0 && (
+                        <span className={d > 0 ? "rank-up" : "rank-down"}>{d > 0 ? ` ↑${d}` : ` ↓${-d}`}</span>
+                      )}
+                    </span>
+                  );
+                },
+              },
+              {
+                title: "切片",
+                width: 150,
+                render: (_, x) => chunkCell(x.chunk_id, x.hidden),
+              },
+              ...kbCol,
+              { title: "摘要", ellipsis: { showTitle: false }, render: (_, x) => snippet(x.chunk_id) },
+              { title: "现状", width: 76, render: (_, x) => stateTag(data, x.chunk_id) },
+            ]}
+          />
+        </div>
+      </div>
     </Card>
   );
 }
