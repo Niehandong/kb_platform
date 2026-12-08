@@ -1,5 +1,8 @@
 """召回：权限判定、查询文本向量化、在各知识库的集合里检索、跨库合并（粗排）、重排序（精排）。
 
+召回多少条、保留多少条由各知识库自己设置（设计文档第 18 章）：每个库取 recall_top_k 条候选，
+全部候选统一按分数排序，再按各库的 rerank_top_n 截取，最后取前 max(rerank_top_n) 条。
+
 每次检索都记录过程（设计文档第 17 章）：各步骤把结果交给 RetrievalTrace，检索结束后与汇总一起同步写入。
 """
 
@@ -44,8 +47,8 @@ from app.modelhub.service import model_problem, spec_for
 logger = logging.getLogger(__name__)
 
 RRF_K = 60
-# 重排序前最多召回的候选数；重排序接口按候选数计费、耗时，过多意义不大
-RERANK_MAX_CANDIDATES = 100
+MIXED_EMBEDDING = "参与检索的知识库使用了不同的向量模型，分数不完全可比"
+MIXED_RERANK = "参与检索的知识库使用了不同的重排序模型（或有的没有设置），分数不完全可比"
 # 查询向量缓存：同一个模型、同一句查询在这段时间内不再调用向量接口。
 # 网关对向量接口有频率限制，应用常会重复问相同的问题（或先后用不同方式检索同一句话）。
 QUERY_CACHE_SECONDS = 24 * 3600
@@ -115,7 +118,7 @@ def _write_log(
                     kb_ids=kb_ids,
                     query=body.query,
                     mode=body.mode,
-                    top_k=body.top_k,
+                    top_k=trace.return_cap,
                     result_count=count,
                     took_ms=trace.elapsed_ms(),
                     status=status,
@@ -282,11 +285,11 @@ def _search(
     kb_ids = [kb.id for kb in kbs]
     use_vector = body.mode in ("vector", "hybrid")
     rerankers = {kb.id: kb.rerank_model_id for kb in kbs if kb.rerank_model_id} if body.rerank else {}
-    # 要重排序时多召回一些候选，让重排序有挑选余地
-    want = rerank_pool_size(body.top_k) if rerankers else body.top_k
+    keep = {kb.id: kb.rerank_top_n for kb in kbs}
+    trace.return_cap = max(keep.values(), default=0)
     expr = build_filter(body.filter)
     trace.conditions["milvus_filter"] = expr
-    trace.conditions["rerank_pool_size"] = want
+    trace.conditions["return_cap"] = trace.return_cap
     rerank_names = _model_names(db, {kb.rerank_model_id for kb in kbs if kb.rerank_model_id})
     for kb in kbs:
         trace.collection_conditions[kb.id] = {
@@ -301,7 +304,12 @@ def _search(
                 else None
             ),
             "limit": None,
+            "top_n": kb.rerank_top_n,
         }
+    if use_vector and len({kb.embedding_model_id for kb in kbs}) > 1:
+        trace.warnings.append(MIXED_EMBEDDING)
+    if rerankers and (len(set(rerankers.values())) > 1 or len(rerankers) < len(kbs)):
+        trace.warnings.append(MIXED_RERANK)
     if not kbs:
         score_type = {"vector": "cosine", "keyword": "bm25"}.get(body.mode, "rrf")
         trace.skip_rerank(RERANK_OFF if not body.rerank else RERANK_NO_CANDIDATES)
@@ -340,7 +348,7 @@ def _search(
         try:
             per_kb = list(
                 _pool.map(
-                    lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr, want),  # type: ignore[arg-type]
+                    lambda kb: _search_one(kb, body, vectors.get(kb.embedding_model_id), keyword, expr),  # type: ignore[arg-type]
                     kbs,
                 )
             )
@@ -358,10 +366,11 @@ def _search(
             for kb, before, after in zip(kbs, per_kb, kept, strict=True):
                 trace.collection_stages[kb.id]["threshold_dropped"] = len(before.dense) - len(after.dense)
             per_kb = kept
-        hits, score_type = merge(per_kb, body.mode, want)
+        hits, score_type = merge(per_kb, body.mode)
     trace.set_fusion(hits, score_type)
 
     reranked = False
+    ordered = hits
     if not body.rerank:
         trace.skip_rerank(RERANK_OFF)
     elif not rerankers:
@@ -371,13 +380,17 @@ def _search(
     else:
         with trace.timed("rerank"):
             try:
-                hits, score_type = rerank_hits(db, body.query, hits, rerankers, body.top_k, trace)
+                ordered, score_type = rerank_hits(db, body.query, hits, rerankers)
                 reranked = True
             except EmbeddingError as exc:
                 logger.warning("重排序失败，返回未重排序的结果：%s", exc)
                 trace.warnings.append(f"重排序模型暂时不可用，本次结果没有重排序（{exc}）")
                 trace.fail_rerank(str(exc), _rerank_groups(hits, rerankers))
-    results = hits[: body.top_k]
+    # 每个库最多保留自己的返回数量，再取前 max(返回数量) 条
+    results = cap_per_kb(ordered, keep)[: trace.return_cap]
+    if reranked:
+        kept_ids = {h.chunk_id for h in results}
+        trace.set_rerank(hits, ordered, score_type, _rerank_groups(hits, rerankers), kept_ids)
     trace.set_final(results, score_type, reranked)
     return SearchOut(
         mode=body.mode,
@@ -391,9 +404,16 @@ def _search(
     )
 
 
-def rerank_pool_size(top_k: int) -> int:
-    """重排序前召回的候选数：取多一些，让重排序有挑选余地，但不超过 RERANK_MAX_CANDIDATES。"""
-    return min(max(top_k * 3, 30), RERANK_MAX_CANDIDATES)
+def cap_per_kb(hits: list[SearchHit], caps: dict[str, int]) -> list[SearchHit]:
+    """按顺序挑选，每个知识库挑满 caps[kb_id] 条后不再收它的条目；先后顺序不变。"""
+    taken: dict[str, int] = {}
+    out: list[SearchHit] = []
+    for hit in hits:
+        n = taken.get(hit.kb_id, 0)
+        if n < caps.get(hit.kb_id, 0):
+            taken[hit.kb_id] = n + 1
+            out.append(hit)
+    return out
 
 
 def _rerank_groups(hits: list[SearchHit], rerankers: dict[str, str]) -> list[dict[str, Any]]:
@@ -406,19 +426,13 @@ def _rerank_groups(hits: list[SearchHit], rerankers: dict[str, str]) -> list[dic
 
 
 def rerank_hits(
-    db: Session,
-    query: str,
-    hits: list[SearchHit],
-    rerankers: dict[str, str],
-    top_k: int,
-    trace: RetrievalTrace | None = None,
+    db: Session, query: str, hits: list[SearchHit], rerankers: dict[str, str]
 ) -> tuple[list[SearchHit], str]:
-    """用各知识库的重排序模型给候选重新排序，返回（前 top_k 条结果，分数类型）。
+    """用各知识库的重排序模型给全部候选打分，统一按分数排序，返回（全部候选，rerank）。
 
-    候选按所属知识库的重排序模型分组（没设置的知识库单独一组，保持原顺序）。只有一组且设置了模型时，
-    按重排序分数排序（rerank）；有多组时各组分数不能直接比较，各组排好后按名次融合（rrf）。
+    候选按所属知识库的重排序模型分组，一个模型调用一次。约定各库使用统一的重排序模型；
+    没有设置模型的库保留原分数，与重排序分数一起排（不完全可比，调用方会给出提示）。
     任何一组调用失败都抛出 EmbeddingError，由调用方退回未重排序的结果。
-    trace 不为空时记录全部候选精排前后的名次。
     """
     groups: dict[str | None, list[SearchHit]] = {}
     for hit in hits:
@@ -429,17 +443,10 @@ def rerank_hits(
             return group
         spec = spec_for(db, model_id, TYPE_RERANK)
         scores = rerank(query, [h.content for h in group], spec)
-        ranked = sorted(zip(scores, group, strict=True), key=lambda pair: pair[0], reverse=True)
-        return [h.model_copy(update={"score": score}) for score, h in ranked]
+        return [h.model_copy(update={"score": score}) for score, h in zip(scores, group, strict=True)]
 
-    ordered = [run(model_id, group) for model_id, group in groups.items()]
-    if len(ordered) == 1 and next(iter(groups)) is not None:
-        full, score_type = ordered[0], "rerank"
-    else:
-        full, score_type = _rrf(ordered, len(hits)), "rrf"
-    if trace is not None:
-        trace.set_rerank(hits, full, score_type, _rerank_groups(hits, rerankers))
-    return full[:top_k], score_type
+    scored = [h for model_id, group in groups.items() for h in run(model_id, group)]
+    return _by_score(scored), "rerank"
 
 
 def _cache_key(text: str, spec: ModelSpec) -> str:
@@ -467,18 +474,17 @@ def query_vector(text: str, spec: ModelSpec) -> tuple[list[float], bool]:
 class KbHits(NamedTuple):
     """一个知识库的检索结果：向量一路（余弦分数）和关键字一路（BM25 分数），按本次方式只填需要的。"""
 
+    kb_id: str
     model_id: str | None
     dense: list[SearchHit]
     sparse: list[SearchHit]
     limit: int = 0  # 发给向量库的 limit，记录检索过程用
 
 
-def _search_one(
-    kb: KnowledgeBase, body: SearchIn, vector: list[float] | None, keyword: str, expr: str, want: int
-) -> KbHits:
+def _search_one(kb: KnowledgeBase, body: SearchIn, vector: list[float] | None, keyword: str, expr: str) -> KbHits:
     client = get_milvus()
-    # 融合检索时每一路多取一些候选，合并后再截取
-    limit = want if body.mode != "hybrid" else min(max(want * 2, 20), RERANK_MAX_CANDIDATES * 2)
+    # 每一路都取这个库的召回数量；融合检索两路合并后再按召回数量截取
+    limit = kb.recall_top_k
 
     def run(data: Any, field: str) -> list[SearchHit]:
         raw = client.search(
@@ -493,7 +499,7 @@ def _search_one(
 
     dense = run(vector, "dense_vector") if body.mode in ("vector", "hybrid") else []
     sparse = run(keyword, "sparse_vector") if body.mode in ("keyword", "hybrid") else []
-    return KbHits(kb.embedding_model_id, dense, sparse, limit)
+    return KbHits(kb.id, kb.embedding_model_id, dense, sparse, limit)
 
 
 def _to_hit(kb: KnowledgeBase, hit: dict[str, Any]) -> SearchHit:
@@ -529,14 +535,6 @@ def _by_score(hits: list[SearchHit]) -> list[SearchHit]:
     return sorted(hits, key=lambda h: h.score, reverse=True)
 
 
-def _dense_by_model(per_kb: list[KbHits]) -> list[list[SearchHit]]:
-    """向量一路按模型分组：同一个模型的余弦分数可以直接比较，组内按分数合并。"""
-    groups: dict[str | None, list[SearchHit]] = {}
-    for r in per_kb:
-        groups.setdefault(r.model_id, []).extend(r.dense)
-    return [_by_score(hits) for hits in groups.values()]
-
-
 def _sparse_normalized(per_kb: list[KbHits]) -> list[SearchHit]:
     """关键字一路跨库合并：各库的 BM25 分数除以本库最高分再比较。
 
@@ -549,21 +547,21 @@ def _sparse_normalized(per_kb: list[KbHits]) -> list[SearchHit]:
     return _by_score(hits)
 
 
-def merge(per_kb: list[KbHits], mode: str, top_k: int) -> tuple[list[SearchHit], str]:
-    """合并各知识库的结果，返回（结果，分数类型）。合并结果与请求中知识库的先后顺序无关。
+def merge(per_kb: list[KbHits], mode: str) -> tuple[list[SearchHit], str]:
+    """把各知识库的候选统一排序，每个库最多保留自己的召回数量，返回（候选，分数类型）。
 
-    - 向量检索：各库用同一个模型时按余弦分数合并（cosine）；用了不同模型时分数不能直接比较，
-      每个模型的结果作为一路，按名次融合（rrf）。
-    - 关键字检索：按 BM25 分数合并（bm25）。
-    - 融合检索：全部库的向量结果（每个模型一路）和关键字结果（一路，分数按库归一）一起按名次融合（rrf）。
-      不是先在各库内融合再拼接，否则各库的第 1 名不论相关与否都会排在最前。
-    评测记录见 docs/design.md 第 14.5 节。
+    跨库一律按分数直接排（设计文档 18.2 节），与请求中知识库的先后顺序无关：
+    - 向量检索：按余弦分数（cosine）。约定各库使用统一的向量模型。
+    - 关键字检索：按 BM25 分数（bm25）。
+    - 融合检索：全部库的向量结果按余弦分数排成一路，关键字结果（各库分数除以本库最高分）排成一路，
+      两路按名次融合（rrf）。余弦分和 BM25 分不能直接相加，这是唯一用 RRF 的地方。
     """
+    dense = _by_score([h for r in per_kb for h in r.dense])
     if mode == "keyword":
-        return _by_score([h for r in per_kb for h in r.sparse])[:top_k], "bm25"
-    dense = _dense_by_model(per_kb)
-    if mode == "vector":
-        if len(dense) <= 1:
-            return (dense[0] if dense else [])[:top_k], "cosine"
-        return _rrf(dense, top_k), "rrf"
-    return _rrf([*dense, _sparse_normalized(per_kb)], top_k), "rrf"
+        ordered, score_type = _by_score([h for r in per_kb for h in r.sparse]), "bm25"
+    elif mode == "vector":
+        ordered, score_type = dense, "cosine"
+    else:
+        sparse = _sparse_normalized(per_kb)
+        ordered, score_type = _rrf([dense, sparse], len(dense) + len(sparse)), "rrf"
+    return cap_per_kb(ordered, {r.kb_id: r.limit for r in per_kb}), score_type

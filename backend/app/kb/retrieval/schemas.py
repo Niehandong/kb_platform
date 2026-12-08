@@ -46,7 +46,13 @@ class SearchIn(BaseModel):
     mode: Literal["vector", "keyword", "hybrid"] = Field(
         default="hybrid", description="vector 向量检索，keyword 关键字检索，hybrid 两路融合"
     )
-    top_k: int = Field(default=10, ge=1, le=MAX_TOP_K, description="返回条数")
+    top_k: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_TOP_K,
+        deprecated=True,
+        description="已废弃，会被忽略：返回多少条由各知识库的「召回数量」「返回数量」设置决定（2026-12-08 起）",
+    )
     score_threshold: float | None = Field(
         default=None, ge=-1, le=1, description="只在 vector 模式下有效：丢弃余弦相似度低于该值的结果"
     )

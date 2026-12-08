@@ -42,6 +42,8 @@ class RetrievalTrace:
     warnings: list[str] = field(default_factory=list)
     timings_ms: dict[str, int] = field(default_factory=dict)
     error: dict[str, Any] | None = None
+    # 本次检索的返回上限：参与检索的各库返回数量的最大值（设计文档第 18 章）
+    return_cap: int = 0
     # 本次涉及的切片快照，按切片 ID 去重
     chunks: dict[str, SearchHit] = field(default_factory=dict)
     _started: float = field(default_factory=time.perf_counter)
@@ -98,9 +100,14 @@ class RetrievalTrace:
         }
 
     def set_rerank(
-        self, before: list[SearchHit], after: list[SearchHit], score_type: str, groups: list[dict[str, Any]]
+        self,
+        before: list[SearchHit],
+        after: list[SearchHit],
+        score_type: str,
+        groups: list[dict[str, Any]],
+        kept: set[str],
     ) -> None:
-        """精排的全部候选：精排前（粗排）的名次、精排后的名次和分数，按精排后的顺序。"""
+        """精排的全部候选：精排前（粗排）的名次、精排后的名次和分数、是否保留到最终结果，按精排后的顺序。"""
         before_rank = {h.chunk_id: i for i, h in enumerate(before, start=1)}
         self.rerank = {
             "executed": True,
@@ -109,7 +116,13 @@ class RetrievalTrace:
             "groups": groups,
             "score_type": score_type,
             "list": [
-                {"chunk_id": h.chunk_id, "before_rank": before_rank.get(h.chunk_id), "after_rank": i, "score": h.score}
+                {
+                    "chunk_id": h.chunk_id,
+                    "before_rank": before_rank.get(h.chunk_id),
+                    "after_rank": i,
+                    "score": h.score,
+                    "kept": h.chunk_id in kept,
+                }
                 for i, h in enumerate(after, start=1)
             ],
         }

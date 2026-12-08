@@ -70,6 +70,8 @@ def _out(db: Session, kb: KnowledgeBase, level: str, document_count: int) -> KbO
         rerank_model=reranker.name if reranker else None,
         rerank_provider=rerank_provider.name if rerank_provider else None,
         rerank_problem=model_problem(db, kb.rerank_model_id, TYPE_RERANK) if kb.rerank_model_id else None,
+        recall_top_k=kb.recall_top_k,
+        rerank_top_n=kb.rerank_top_n,
         chunk_config=kb.chunk_config,
         my_level=level,  # type: ignore[arg-type]
         document_count=document_count,
@@ -139,6 +141,8 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         embedding_model=model.name,
         embedding_dim=model.dim,
         rerank_model_id=reranker.id if reranker else None,
+        recall_top_k=body.recall_top_k,
+        rerank_top_n=body.rerank_top_n,
         chunk_config=body.chunk_config.model_dump(),
         status=KB_ACTIVE,
         created_by=account.id,
@@ -184,14 +188,19 @@ def get_kb_detail(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     "/knowledge-bases/{kb_id}",
     response_model=KbOut,
     summary="修改知识库",
-    description="修改默认切分设置需要「编辑」权限；修改名称、描述、是否公开、重排序模型需要「管理」权限。",
+    description="修改默认切分设置需要「编辑」权限；修改名称、描述、是否公开、重排序模型、召回数量和返回数量需要「管理」权限。",
 )
 def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> KbOut:
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if "rerank_model_id" in body.model_fields_set:
         changes["rerank_model_id"] = body.rerank_model_id
-    needs_manage = any(name in changes for name in ("name", "description", "is_public", "rerank_model_id"))
+    needs_manage = any(
+        name in changes
+        for name in ("name", "description", "is_public", "rerank_model_id", "recall_top_k", "rerank_top_n")
+    )
     kb, level = get_kb(db, account, kb_id, LEVEL_MANAGE if needs_manage else LEVEL_EDIT)
+    if changes.get("rerank_top_n", kb.rerank_top_n) > changes.get("recall_top_k", kb.recall_top_k):
+        raise AppError(400, "INVALID_PARAM", "返回数量不能大于召回数量")
     if changes.get("rerank_model_id") and changes["rerank_model_id"] != kb.rerank_model_id:
         _pick_reranker(db, changes["rerank_model_id"])
     before = {name: getattr(kb, name) for name in changes}

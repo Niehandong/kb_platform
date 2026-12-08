@@ -3,9 +3,13 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.kb.ingest.chunking import ChunkConfig
+from app.kb.models import DEFAULT_RECALL_TOP_K, DEFAULT_RERANK_TOP_N, MAX_RECALL_TOP_K, MAX_RERANK_TOP_N
+
+RECALL_TOP_K_DESC = "召回数量：每次检索从这个知识库取出、送去排序的候选数。越大越不容易漏，重排序也越慢"
+RERANK_TOP_N_DESC = "返回数量：这个知识库最多保留的结果数（有重排序时为重排序后保留数），不大于召回数量"
 
 Level = Literal["read", "edit", "manage"]
 
@@ -22,6 +26,14 @@ class KbCreateIn(BaseModel):
     rerank_model_id: str | None = Field(
         default=None, description="检索时用来重排序的模型，从 GET /rerank-models 中选；不传表示不重排序"
     )
+    recall_top_k: int = Field(default=DEFAULT_RECALL_TOP_K, ge=1, le=MAX_RECALL_TOP_K, description=RECALL_TOP_K_DESC)
+    rerank_top_n: int = Field(default=DEFAULT_RERANK_TOP_N, ge=1, le=MAX_RERANK_TOP_N, description=RERANK_TOP_N_DESC)
+
+    @model_validator(mode="after")
+    def _check_counts(self) -> "KbCreateIn":
+        if self.rerank_top_n > self.recall_top_k:
+            raise ValueError("返回数量不能大于召回数量")
+        return self
 
 
 class KbUpdateIn(BaseModel):
@@ -31,6 +43,12 @@ class KbUpdateIn(BaseModel):
     chunk_config: ChunkConfig | None = None
     rerank_model_id: str | None = Field(
         default=None, description="传 null 表示不再重排序；不传表示不修改。修改需要「管理」权限，立即生效"
+    )
+    recall_top_k: int | None = Field(
+        default=None, ge=1, le=MAX_RECALL_TOP_K, description=RECALL_TOP_K_DESC + "。修改需要「管理」权限，立即生效"
+    )
+    rerank_top_n: int | None = Field(
+        default=None, ge=1, le=MAX_RERANK_TOP_N, description=RERANK_TOP_N_DESC + "。修改需要「管理」权限，立即生效"
     )
 
 
@@ -49,6 +67,8 @@ class KbOut(BaseModel):
     rerank_model: str | None = Field(description="重排序模型名")
     rerank_provider: str | None = Field(description="重排序模型所在的模型连接名称")
     rerank_problem: str | None = Field(description="设置了重排序模型但暂时不能调用的原因；此时检索不重排序")
+    recall_top_k: int = Field(description=RECALL_TOP_K_DESC)
+    rerank_top_n: int = Field(description=RERANK_TOP_N_DESC)
     chunk_config: dict[str, Any]
     my_level: Level = Field(description="当前账号在这个知识库上的权限档位")
     document_count: int
