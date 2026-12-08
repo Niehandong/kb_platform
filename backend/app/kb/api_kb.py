@@ -7,9 +7,9 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import authclient as auth
 from app.audit.service import log_operation
-from app.auth import public as auth
-from app.auth.public import (
+from app.authclient import (
     LEVEL_EDIT,
     LEVEL_MANAGE,
     LEVEL_READ,
@@ -17,7 +17,7 @@ from app.auth.public import (
     Account,
     CurrentAccount,
     Db,
-    ResourceGrant,
+    Grant,
 )
 from app.common.clients import enqueue
 from app.common.db import new_id
@@ -32,7 +32,7 @@ from app.kb.models import (
     Document,
     KnowledgeBase,
 )
-from app.kb.permissions import CAPABILITY_CREATE, RESOURCE_TYPE
+from app.kb.permissions import CAPABILITY_CREATE, RESOURCE_TYPE, sync_kb
 from app.kb.schemas import GrantIn, GrantOut, KbCreateIn, KbOut, KbUpdateIn, SwitchModelIn
 from app.modelhub.models import TYPE_RERANK, ModelProvider, ProviderModel
 from app.modelhub.service import default_model, model_problem, selectable_models
@@ -149,16 +149,6 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
     )
     db.add(kb)
     db.flush()
-    auth.put_grant(
-        db,
-        resource_type=RESOURCE_TYPE,
-        resource_id=kb.id,
-        subject_type=SUBJECT_ACCOUNT,
-        subject_id=account.id,
-        level=LEVEL_MANAGE,
-        operator_id=account.id,
-        check_subject=False,
-    )
     log_operation(
         db,
         account.id,
@@ -174,8 +164,36 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         db.rollback()
         logger.exception("创建 Milvus 集合失败")
         raise AppError(503, "VECTOR_STORE_UNAVAILABLE", "向量库暂时不可用，知识库未创建") from exc
+    # 登记到认证服务，并把管理权限授给创建者；认证服务不可用时撤回，知识库不创建
+    try:
+        sync_kb(kb)
+        auth.put_grant(
+            resource_type=RESOURCE_TYPE,
+            resource_id=kb.id,
+            subject_type=SUBJECT_ACCOUNT,
+            subject_id=account.id,
+            level=LEVEL_MANAGE,
+            operator_id=account.id,
+            check_subject=False,
+        )
+    except AppError:
+        db.rollback()
+        _undo_create(kb_id, kb.collection_name)
+        raise
     db.commit()
     return _out(db, kb, LEVEL_MANAGE, 0)
+
+
+def _undo_create(kb_id: str, collection: str) -> None:
+    """新建知识库中途失败时尽量清理；清理失败只记日志，启动时的全量对账会再清一次认证服务里的记录。"""
+    try:
+        vector_store.drop_collection(collection)
+    except Exception as exc:
+        logger.warning("清理 Milvus 集合 %s 失败：%s", collection, exc)
+    try:
+        auth.forget_resource(RESOURCE_TYPE, kb_id)
+    except AppError as exc:
+        logger.warning("从认证服务撤回知识库 %s 失败：%s", kb_id, exc.message)
 
 
 @router.get("/knowledge-bases/{kb_id}", response_model=KbOut, summary="知识库详情")
@@ -207,6 +225,8 @@ def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> 
     for name, value in changes.items():
         setattr(kb, name, value.strip() if isinstance(value, str) else value)
     if changes and before != changes:
+        if {"name", "is_public"} & changes.keys():
+            sync_kb(kb)
         log_operation(
             db,
             account.id,
@@ -309,15 +329,15 @@ def switch_model(kb_id: str, body: SwitchModelIn, account: CurrentAccount, db: D
     return _out(db, kb, level, _document_count(db, kb.id))
 
 
-# ---------- 授权（记录由认证模块保存，这里只做知识库层面的校验和日志） ----------
+# ---------- 授权（记录由认证服务保存，这里只做知识库层面的校验和日志） ----------
 
 
-def _grant_out(grant: ResourceGrant, names: dict[tuple[str, str], str]) -> GrantOut:
+def _grant_out(grant: Grant) -> GrantOut:
     return GrantOut(
         id=grant.id,
-        subject_type=grant.subject_type,
+        subject_type=grant.subject_type,  # type: ignore[arg-type]
         subject_id=grant.subject_id,
-        subject_name=names.get((grant.subject_type, grant.subject_id), "（已不存在）"),
+        subject_name=grant.subject_name or "（已不存在）",
         level=grant.level,  # type: ignore[arg-type]
         created_at=grant.created_at,
     )
@@ -326,9 +346,7 @@ def _grant_out(grant: ResourceGrant, names: dict[tuple[str, str], str]) -> Grant
 @router.get("/knowledge-bases/{kb_id}/grants", response_model=list[GrantOut], summary="知识库的授权列表")
 def list_grants(kb_id: str, account: CurrentAccount, db: Db) -> list[GrantOut]:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
-    grants = auth.list_grants(db, RESOURCE_TYPE, kb.id)
-    names = auth.subject_names(db, grants)
-    return [_grant_out(g, names) for g in grants]
+    return [_grant_out(g) for g in auth.list_grants(RESOURCE_TYPE, kb.id)]
 
 
 @router.put(
@@ -339,7 +357,6 @@ def list_grants(kb_id: str, account: CurrentAccount, db: Db) -> list[GrantOut]:
 def put_grant(kb_id: str, body: GrantIn, account: CurrentAccount, db: Db) -> GrantOut:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
     grant, before = auth.put_grant(
-        db,
         resource_type=RESOURCE_TYPE,
         resource_id=kb.id,
         subject_type=body.subject_type,
@@ -347,7 +364,6 @@ def put_grant(kb_id: str, body: GrantIn, account: CurrentAccount, db: Db) -> Gra
         level=body.level,
         operator_id=account.id,
     )
-    names = auth.subject_names(db, [grant])
     if before != body.level:
         log_operation(
             db,
@@ -358,21 +374,19 @@ def put_grant(kb_id: str, body: GrantIn, account: CurrentAccount, db: Db) -> Gra
             kb_id=kb.id,
             detail={
                 "subject_type": body.subject_type,
-                "subject": names.get((grant.subject_type, grant.subject_id)),
+                "subject": grant.subject_name,
                 "before": before,
                 "after": body.level,
             },
         )
     db.commit()
-    return _grant_out(grant, names)
+    return _grant_out(grant)
 
 
 @router.delete("/knowledge-bases/{kb_id}/grants/{grant_id}", summary="取消授权")
 def delete_grant(kb_id: str, grant_id: str, account: CurrentAccount, db: Db) -> dict:
     kb, _ = get_kb(db, account, kb_id, LEVEL_MANAGE)
-    grant = auth.get_grant(db, RESOURCE_TYPE, kb.id, grant_id)
-    names = auth.subject_names(db, [grant])
-    auth.remove_grant(db, grant)
+    grant = auth.remove_grant(RESOURCE_TYPE, kb.id, grant_id)
     log_operation(
         db,
         account.id,
@@ -382,7 +396,7 @@ def delete_grant(kb_id: str, grant_id: str, account: CurrentAccount, db: Db) -> 
         kb_id=kb.id,
         detail={
             "subject_type": grant.subject_type,
-            "subject": names.get((grant.subject_type, grant.subject_id)),
+            "subject": grant.subject_name,
             "level": grant.level,
         },
     )

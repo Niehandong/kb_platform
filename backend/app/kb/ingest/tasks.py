@@ -7,8 +7,8 @@ import logging
 
 from sqlalchemy import delete, func, select, update
 
+from app import authclient as auth
 from app.audit.service import log_operation
-from app.auth import public as auth
 from app.common.clients import enqueue
 from app.common.db import SessionLocal
 from app.kb.ingest import storage, vector_store
@@ -195,12 +195,14 @@ def delete_knowledge_base(kb_id: str, purge_by: str | None = None) -> None:
         kb = db.get(KnowledgeBase, kb_id)
         if kb is None:
             return
+        # 先让认证服务忘掉它（同时清掉授权和密钥范围）。认证服务不可用时任务失败，知识库停在「删除中」，
+        # 由中断恢复重新执行
+        auth.forget_resource(RESOURCE_TYPE, kb_id)
         vector_store.drop_collection(kb.collection_name)
         removed_files = storage.remove_prefix(f"kb/{kb_id}/")
         documents = db.scalar(select(func.count()).select_from(Document).where(Document.kb_id == kb_id))
         db.execute(delete(Chunk).where(Chunk.kb_id == kb_id))
         db.execute(delete(Document).where(Document.kb_id == kb_id))
-        auth.forget_resource(db, RESOURCE_TYPE, kb_id)  # 授权和密钥范围记录
         if purge_by:
             purged = purge_snippets(db, kb_id=kb_id)
             log_operation(

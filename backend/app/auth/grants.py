@@ -1,7 +1,7 @@
 """资源授权：在某个资源上授给分组或账号一个档位。
 
-授权记录对所有资源类型通用，资源本身由各业务模块管理。有效权限还要结合资源自己的规则
-（例如知识库「公开」时人人可读），那部分由模块在注册表里登记的 levels 计算，见 app.auth.access。
+授权记录对所有资源类型通用，资源本身由各业务服务管理并登记到认证服务。有效权限还要结合资源的
+「公开」等规则，见 app.auth.access。
 """
 
 from collections.abc import Iterable
@@ -15,7 +15,6 @@ from app.auth.models import (
     SUBJECT_ACCOUNT,
     SUBJECT_GROUP,
     Account,
-    ApiKeyScope,
     GroupMember,
     ResourceGrant,
     UserGroup,
@@ -148,20 +147,6 @@ def remove_grant(db: Session, grant: ResourceGrant) -> None:
     if grant.level == LEVEL_MANAGE:
         _ensure_manager_remains(db, grant)
     db.delete(grant)
-
-
-def forget_resource(db: Session, resource_type: str, resource_id: str) -> None:
-    """资源被删除时调用：清掉它的授权和密钥范围记录。限定了范围的密钥仍保持限定。不提交。"""
-    db.execute(
-        delete(ResourceGrant).where(
-            ResourceGrant.resource_type == resource_type, ResourceGrant.resource_id == resource_id
-        )
-    )
-    db.execute(
-        delete(ApiKeyScope).where(
-            ApiKeyScope.resource_type == resource_type, ApiKeyScope.resource_id == resource_id
-        )
-    )
 
 
 def forget_subject(db: Session, subject_type: str, subject_id: str) -> int:

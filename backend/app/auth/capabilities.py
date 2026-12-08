@@ -1,4 +1,4 @@
-"""账号能力：例如「创建知识库」。能力由各模块在注册表里声明，管理员可以对单个账号设置开关。
+"""账号能力：例如「创建知识库」。能力由业务服务登记模块时声明（app.auth.modules），管理员可以对单个账号设置开关。
 
 平台管理员拥有全部能力；服务账号不能登录管理界面，没有任何能力；
 个人账号取管理员设置的值，没有设置过时取模块声明的默认值。
@@ -7,14 +7,14 @@
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app import registry
+from app.auth import modules
 from app.auth.models import ACCOUNT_PERSON, Account, AccountCapability
 from app.auth.schemas import AccountOut
 from app.common.errors import AppError
 
 
 def capabilities_of(db: Session, account: Account) -> dict[str, bool]:
-    declared = registry.capabilities()
+    declared = modules.capabilities(db)
     if account.is_admin:
         return {c.code: True for c in declared}
     if account.account_type != ACCOUNT_PERSON:
@@ -40,7 +40,7 @@ def require_capability(db: Session, account: Account, code: str, message: str) -
 
 def set_capabilities(db: Session, account: Account, values: dict[str, bool]) -> dict[str, bool]:
     """设置个人账号的能力，只改给出的这些；与默认值相同时删掉记录。返回实际改动。不提交。"""
-    declared = {c.code: c for c in registry.capabilities()}
+    declared = {c.code: c for c in modules.capabilities(db)}
     unknown = [code for code in values if code not in declared]
     if unknown:
         raise AppError(400, "INVALID_PARAM", "以下能力不存在或所属模块未启用", {"capabilities": unknown})

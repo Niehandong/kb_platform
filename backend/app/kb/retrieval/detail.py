@@ -12,8 +12,8 @@ from typing import Any, Literal
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.auth.public import LEVEL_MANAGE, LEVEL_READ, Account, has_level, levels, resource_names
-from app.kb.models import Chunk, Document, RetrievalLog, RetrievalLogDetail, RetrievalLogHit
+from app.authclient import LEVEL_MANAGE, LEVEL_READ, Account, has_level, levels
+from app.kb.models import Chunk, Document, KnowledgeBase, RetrievalLog, RetrievalLogDetail, RetrievalLogHit
 
 ChunkState = Literal["exists", "chunk_gone", "doc_deleted", "purged"]
 
@@ -117,7 +117,9 @@ def build_detail(db: Session, account: Account, log: RetrievalLog) -> dict[str, 
     visible_hits = [hit for hit in hits if hit.kb_id in visible]
     visible_chunks = {hit.chunk_id for hit in visible_hits}
 
-    names = resource_names(db, "kb", sorted(visible))
+    names = dict(
+        db.execute(select(KnowledgeBase.id, KnowledgeBase.name).where(KnowledgeBase.id.in_(sorted(visible)))).all()
+    )
     if detail is not None:
         for c in (detail.conditions or {}).get("collections", []):
             names.setdefault(c["kb_id"], c.get("kb_name") or "")

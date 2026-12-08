@@ -1,4 +1,5 @@
-"""操作日志的查询。检索记录属于知识库模块，见 app.kb.api_logs。
+"""操作日志的查询，在认证服务里（设计文档 20.3 节）。各服务都往 operation_log 写日志，查询统一在这里。
+检索记录属于知识库服务，见 app.kb.api_logs。
 
 平台管理员可以查看全部；其他账号必须指定一个自己有「管理」权限的知识库，只能看这个库的。
 """
@@ -12,7 +13,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.models import OperationLog
-from app.auth.public import LEVEL_MANAGE, Account, CurrentAccount, Db, require_level
+from app.auth.access import require_level
+from app.auth.deps import CurrentAccount, Db
+from app.auth.models import LEVEL_MANAGE, Account
 from app.common.errors import AppError
 
 router = APIRouter(tags=["日志"])

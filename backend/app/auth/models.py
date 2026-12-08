@@ -1,11 +1,14 @@
-"""认证模块的数据表：账号、账号能力、分组、密钥及其范围、资源授权。
+"""认证服务的数据表：账号、账号能力、分组、密钥及其范围、资源授权，以及业务服务登记的模块和资源。
 
-这里不引用任何业务模块的表。资源用（资源类型，资源编号）表示，例如（kb，知识库编号）。
+这里不引用任何业务服务的表。资源用（资源类型，资源编号）表示，例如（kb，知识库编号）；
+业务服务把自己的资源登记到 auth_resource，认证服务据此判定权限（设计文档 20.4 节）。
 """
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.db import Base, TimestampMixin, new_id
@@ -151,3 +154,27 @@ class ResourceGrant(Base, TimestampMixin):
     subject_id: Mapped[str] = mapped_column(String(32), comment="分组或账号的主键")
     level: Mapped[str] = mapped_column(String(16), comment="权限档位：read 只读，edit 编辑，manage 管理")
     granted_by: Mapped[str] = mapped_column(String(32), comment="授权人账号")
+
+
+class AuthModule(Base, TimestampMixin):
+    __tablename__ = "auth_module"
+    __table_args__ = {"comment": "业务服务登记的模块：服务启动时登记标题、声明的能力和资源类型（设计文档 20.4 节）"}
+
+    name: Mapped[str] = mapped_column(String(32), primary_key=True, comment="模块名，如 kb")
+    title: Mapped[str] = mapped_column(String(64), comment="模块标题，如 知识库")
+    capabilities: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, comment="声明的账号能力：[{code 能力代码, label 名称, default_for_person 个人账号默认值}]"
+    )
+    resource_types: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, comment="声明的资源类型：[{type 类型代码, label 名称}]"
+    )
+
+
+class AuthResource(Base, TimestampMixin):
+    __tablename__ = "auth_resource"
+    __table_args__ = {"comment": "业务服务登记的资源（如知识库）：认证服务据此判定权限、显示名称（设计文档 20.4 节）"}
+
+    resource_type: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源类型，如 kb 知识库")
+    resource_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源编号，由业务服务生成")
+    name: Mapped[str] = mapped_column(String(128), comment="资源名称，用于授权、密钥范围等界面显示")
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否公开：公开的资源所有账号可读")

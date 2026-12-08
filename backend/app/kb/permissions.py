@@ -1,42 +1,29 @@
-"""知识库的权限规则，登记到注册表后由认证模块统一调用（app.auth.access）。
+"""知识库的权限：由认证服务判定（设计文档 20.4 节），这里只负责把知识库登记给认证服务。
 
-有效权限取以下各项中最高的一档：
+有效权限取以下各项中最高的一档（规则在认证服务里，对所有资源类型通用）：
 1. 平台管理员：管理
 2. 账号被单独授予的档位
 3. 账号所在各分组被授予的档位
 4. 知识库公开：只读
 
-正在删除的知识库也会出现在结果里，由各接口自己按「不存在」处理。
+正在删除的知识库也会出现在结果里（删除任务结束时才从认证服务里忘掉），由各接口自己按「不存在」处理。
 """
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.public import LEVEL_MANAGE, LEVEL_READ, Account, granted_levels, higher
+from app import authclient
 from app.kb.models import KnowledgeBase
 
 RESOURCE_TYPE = "kb"
 CAPABILITY_CREATE = "kb.create"
 
 
-def kb_levels(db: Session, account: Account, kb_ids: list[str] | None) -> dict[str, str]:
-    query = select(KnowledgeBase.id, KnowledgeBase.is_public)
-    if kb_ids is not None:
-        query = query.where(KnowledgeBase.id.in_(kb_ids))
-    kbs = db.execute(query).all()
-    if account.is_admin:
-        return {kb_id: LEVEL_MANAGE for kb_id, _ in kbs}
-    existing = {kb_id for kb_id, _ in kbs}
-    levels: dict[str, str] = {kb_id: LEVEL_READ for kb_id, is_public in kbs if is_public}
-    for kb_id, level in granted_levels(
-        db, account, RESOURCE_TYPE, kb_ids if kb_ids is not None else existing
-    ).items():
-        if kb_id in existing:
-            levels[kb_id] = higher(levels.get(kb_id), level)
-    return levels
+def all_kbs(db: Session) -> list[tuple[str, str, bool]]:
+    """全部知识库 [(编号, 名称, 是否公开)]，服务启动时与认证服务全量对账。"""
+    return [tuple(row) for row in db.execute(select(KnowledgeBase.id, KnowledgeBase.name, KnowledgeBase.is_public))]  # type: ignore[misc]
 
 
-def kb_names(db: Session, kb_ids: list[str]) -> dict[str, str]:
-    return dict(
-        db.execute(select(KnowledgeBase.id, KnowledgeBase.name).where(KnowledgeBase.id.in_(kb_ids))).all()
-    )
+def sync_kb(kb: KnowledgeBase) -> None:
+    """知识库新建、改名、改公开后调用，立即登记到认证服务。"""
+    authclient.put_resource(RESOURCE_TYPE, kb.id, kb.name, kb.is_public)

@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.public import AdminAccount, CurrentAccount, Db
+from app.authclient import AdminAccount, CurrentAccount, Db
 from app.common.errors import AppError
 from app.modelhub import crypto, service
 from app.modelhub.embedding import EmbeddingError

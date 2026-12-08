@@ -12,7 +12,7 @@ from rq.registry import FailedJobRegistry, ScheduledJobRegistry, StartedJobRegis
 
 from app import registry
 from app.audit.service import log_operation
-from app.auth.public import AdminAccount, Db
+from app.authclient import AdminAccount, Db
 from app.common import health
 from app.common.clients import get_queue, get_redis
 from app.config import get_settings

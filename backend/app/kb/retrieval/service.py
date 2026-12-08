@@ -17,8 +17,8 @@ from typing import Any, NamedTuple
 from sqlalchemy import Connection, insert, select, update
 from sqlalchemy.orm import Session
 
-from app.auth import public as auth
-from app.auth.public import Account
+from app import authclient as auth
+from app.authclient import Account
 from app.common.clients import get_milvus, get_redis
 from app.common.db import engine
 from app.common.errors import AppError

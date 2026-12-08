@@ -1,4 +1,4 @@
-"""接口进程里的后台巡检线程：定期恢复中断的任务，并确认每日维护任务仍在排程中。
+"""接口进程里的后台巡检线程：定期向认证服务登记、恢复中断的任务，并确认每日维护任务仍在排程中。
 
 放在接口进程而不是任务进程：任务进程正是可能出问题的一方；Redis 数据丢失时，
 排在队列里的定时任务也会一起丢，需要队列之外的东西把它们补回来。
@@ -11,6 +11,7 @@ import threading
 from app.audit import maintenance
 from app.common.clients import get_redis
 from app.ops.recovery import recover_interrupted
+from app.ops.registration import register_with_auth
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ _LOCK_KEY = "kb_platform:ops:watch"
 def run_once() -> None:
     if not get_redis().set(_LOCK_KEY, "1", nx=True, ex=INTERVAL_SECONDS - 10):
         return
+    register_with_auth()
     recover_interrupted()
     maintenance.ensure_scheduled()
 

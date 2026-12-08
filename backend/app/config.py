@@ -16,8 +16,13 @@ class Settings(BaseSettings):
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8210
 
-    # 启用的业务模块，逗号分隔；认证模块总是启用。目前可选：kb（知识库）
+    # 启用的业务模块，逗号分隔；认证服务总是启用。目前可选：kb（知识库）
     MODULES: str = "kb"
+
+    # 认证服务（设计文档第 20 章）。知识库服务通过它校验凭证和权限；本地开发默认 8211，容器里是 http://auth:8000
+    AUTH_URL: str = "http://127.0.0.1:8211"
+    AUTH_PORT: int = 8211
+    AUTH_TIMEOUT_SECONDS: float = 10
 
     # 日志
     LOG_DIR: str = "logs"

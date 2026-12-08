@@ -12,8 +12,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import exists, func, select
 
-from app.audit.api import account_names, check_scope
-from app.auth.public import LEVEL_MANAGE, Account, CurrentAccount, Db, key_names, require_level
+from app.authclient import LEVEL_MANAGE, Account, CurrentAccount, Db, account_names, key_names, require_level
 from app.common.errors import AppError
 from app.kb.models import Chunk, Document, KnowledgeBase, RetrievalLog, RetrievalLogHit
 from app.kb.retrieval.detail import ChunkState, build_detail, can_open, readable_kbs
@@ -94,7 +93,12 @@ def _check_list_scope(
         for hit_kb in kb_ids:
             require_level(db, account, "kb", hit_kb, LEVEL_MANAGE)
         return
-    check_scope(db, account, kb_id)
+    # 管理员看全部；其他账号必须指定一个自己有「管理」权限的知识库
+    if account.is_admin:
+        return
+    if not kb_id:
+        raise AppError(403, "FORBIDDEN", "请指定一个你有管理权限的知识库")
+    require_level(db, account, "kb", kb_id, LEVEL_MANAGE)
 
 
 def kb_names(db: Db, account: Account, logs: list[RetrievalLog]) -> dict[str, str]:
@@ -203,8 +207,8 @@ def list_retrievals(
             .limit(page_size)
         )
     )
-    names = account_names(db, {log.account_id for log in logs})
-    keys = key_names(db, {log.api_key_id for log in logs})
+    names = account_names(log.account_id for log in logs)
+    keys = key_names(log.api_key_id for log in logs)
     kbs = kb_names(db, account, logs)
     return RetrievalLogPage(total=total, items=[RetrievalLogOut(**_log_out(log, names, keys, kbs)) for log in logs])
 
@@ -214,8 +218,8 @@ def get_retrieval(retrieval_id: str, account: CurrentAccount, db: Db) -> Retriev
     log = db.scalar(select(RetrievalLog).where(RetrievalLog.id == retrieval_id))
     if log is None or not can_open(db, account, log):
         raise AppError(404, "NOT_FOUND", "检索记录不存在")
-    names = account_names(db, {log.account_id})
-    keys = key_names(db, {log.api_key_id})
+    names = account_names([log.account_id])
+    keys = key_names([log.api_key_id])
     kbs = kb_names(db, account, [log])
     out = {**_log_out(log, names, keys, kbs), **build_detail(db, account, log)}
     # 详情按查看人的权限隐藏了部分知识库，名称跟着隐藏后的 kb_ids 对齐

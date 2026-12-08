@@ -14,7 +14,6 @@ from app.common.db import engine
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
-router = APIRouter(tags=["健康检查"])
 
 
 def _check_postgres() -> str:
@@ -44,10 +43,17 @@ _CHECKS: dict[str, Callable[[], str]] = {
 }
 
 
-def check_all() -> dict[str, Any]:
-    """逐个检查组件，返回每个组件的结果。"""
+def register_check(name: str, check: Callable[[], str]) -> None:
+    """增加一项检查，例如知识库服务检查认证服务是否可用。"""
+    _CHECKS[name] = check
+
+
+def check_all(names: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """逐个检查组件，返回每个组件的结果。names 为空时检查全部。"""
     components: dict[str, Any] = {}
     for name, check in _CHECKS.items():
+        if names is not None and name not in names:
+            continue
         started = time.perf_counter()
         try:
             info = check()
@@ -59,8 +65,14 @@ def check_all() -> dict[str, Any]:
     return components
 
 
-@router.get("/health", summary="检查接口进程及各依赖组件是否可用")
-def health() -> JSONResponse:
-    components = check_all()
-    ok = all(c["ok"] for c in components.values())
-    return JSONResponse({"ok": ok, "components": components}, status_code=200 if ok else 503)
+def make_router(names: tuple[str, ...] | None = None) -> APIRouter:
+    """健康检查接口。各服务只检查自己用到的组件，例如认证服务只检查 postgres 和 redis。"""
+    router = APIRouter(tags=["健康检查"])
+
+    @router.get("/health", summary="检查服务进程及各依赖组件是否可用")
+    def health() -> JSONResponse:
+        components = check_all(names)
+        ok = all(c["ok"] for c in components.values())
+        return JSONResponse({"ok": ok, "components": components}, status_code=200 if ok else 503)
+
+    return router

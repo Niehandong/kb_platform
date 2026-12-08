@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.public import LEVEL_EDIT, Account, CurrentAccount, Db
+from app.authclient import LEVEL_EDIT, Account, CurrentAccount, Db
 from app.common.db import new_id
 from app.common.errors import AppError
 from app.kb.api_documents import chunk_out, get_document

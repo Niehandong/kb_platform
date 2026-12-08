@@ -1,9 +1,9 @@
 """模块注册表。
 
-平台由若干模块组成：认证模块（auth）总是启用，业务模块（目前是知识库 kb，以后是聊天等）按配置
-MODULES 启用。每个模块在自己目录下的 module.py 里定义一个 MODULE，声明它的接口、能力、资源类型，
-以及需要平台配合的回调。平台公共部分（运行状态、中断恢复、每日维护、模型占用、授权）只通过这里
-调用业务模块，不直接导入业务模块的代码。
+业务服务（目前是知识库 kb，以后是聊天等）里的模块按配置 MODULES 启用。认证是独立的服务（设计文档第 20 章），
+不在这里。每个业务模块在自己目录下的 module.py 里定义一个 MODULE，声明它的接口、能力、资源类型，
+以及需要平台配合的回调。能力和资源类型在服务启动时登记到认证服务；平台公共部分（运行状态、中断恢复、
+每日维护、模型占用）只通过这里调用业务模块，不直接导入业务模块的代码。
 
 新增一个模块：建目录、写 module.py、在 MODULES 里加上名字，前端在 src/modules 下加对应目录。
 """
@@ -12,14 +12,11 @@ import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any
 
 from fastapi import APIRouter
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-
-ALWAYS_ENABLED = ("auth",)
 
 
 @dataclass(frozen=True)
@@ -33,17 +30,15 @@ class Capability:
 
 @dataclass(frozen=True)
 class ResourceType:
-    """可以授权、可以被密钥限定范围的一类资源，例如知识库。
+    """可以授权、可以被密钥限定范围的一类资源，例如知识库。权限由认证服务判定（设计文档 20.4 节）。
 
-    levels(db, account, ids)：账号在这些资源上的有效档位（read/edit/manage），无权限的不出现；
-        ids 为 None 表示计算全部。由模块实现，因为「公开」「管理员」等规则与资源本身有关。
-    names(db, ids)：资源编号到名称，用于在授权、密钥等界面上显示；已不存在的不出现。
+    list_all(db)：这类资源的完整清单 [(编号, 名称, 是否公开)]，服务启动时用来与认证服务全量对账。
+    资源新建、改名、改公开、删除时，由模块自己调用 app.authclient 立即同步。
     """
 
     type: str
     label: str
-    levels: Callable[[Session, Any, list[str] | None], dict[str, str]]
-    names: Callable[[Session, list[str]], dict[str, str]]
+    list_all: Callable[[Session], list[tuple[str, str, bool]]]
 
 
 @dataclass(frozen=True)
@@ -76,7 +71,8 @@ class Module:
 
 def enabled_names() -> list[str]:
     configured = [n.strip() for n in get_settings().MODULES.split(",") if n.strip()]
-    return list(dict.fromkeys([*ALWAYS_ENABLED, *configured]))
+    # 认证是独立的服务，写在 MODULES 里也不当作业务模块加载
+    return [n for n in dict.fromkeys(configured) if n != "auth"]
 
 
 @lru_cache
@@ -91,7 +87,7 @@ def _load(name: str) -> Module:
 
 
 def modules() -> list[Module]:
-    """已启用的模块，认证模块在最前。"""
+    """已启用的业务模块。"""
     return [_load(n) for n in enabled_names()]
 
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.auth.public import Caller, CurrentAccount, Db, KeyCaller
+from app.authclient import Caller, CurrentAccount, Db, KeyCaller
 from app.common.errors import AppError
 from app.kb.models import KB_DELETING, Chunk, Document, KnowledgeBase
 from app.kb.permissions import RESOURCE_TYPE

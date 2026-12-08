@@ -1,10 +1,13 @@
-"""已启用模块的说明，供管理界面生成菜单、能力开关和密钥范围的选项。"""
+"""已启用模块的说明，供管理界面生成菜单、能力开关和密钥范围的选项。
+
+业务模块由各业务服务启动时登记（app.auth.modules），配置 MODULES 决定启用哪些；认证模块总在最前。
+"""
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app import registry
-from app.auth.public import CurrentAccount
+from app.auth import modules
+from app.auth.deps import CurrentAccount, Db
 
 router = APIRouter(tags=["平台"])
 
@@ -32,12 +35,14 @@ class ModulesOut(BaseModel):
 
 
 @router.get("/modules", response_model=ModulesOut, summary="已启用的模块、模块声明的能力和资源类型")
-def list_modules(_: CurrentAccount) -> ModulesOut:
+def list_modules(_: CurrentAccount, db: Db) -> ModulesOut:
+    name, title = modules.AUTH_MODULE
     return ModulesOut(
-        modules=[ModuleOut(name=m.name, title=m.title) for m in registry.modules()],
+        modules=[ModuleOut(name=name, title=title)]
+        + [ModuleOut(name=m.name, title=m.title) for m in modules.enabled_modules(db)],
         capabilities=[
             CapabilityOut(code=c.code, label=c.label, default_for_person=c.default_for_person)
-            for c in registry.capabilities()
+            for c in modules.capabilities(db)
         ],
-        resource_types=[ResourceTypeOut(type=r.type, label=r.label) for r in registry.resource_types()],
+        resource_types=[ResourceTypeOut(type=r.type, label=r.label) for r in modules.resource_types(db)],
     )

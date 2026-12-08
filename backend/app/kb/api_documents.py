@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import log_operation
-from app.auth.public import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, Account, CurrentAccount, Db
+from app.authclient import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, Account, CurrentAccount, Db
 from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
