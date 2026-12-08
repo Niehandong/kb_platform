@@ -127,6 +127,20 @@ def child_chunks(parent: Chunk, texts: list[str]) -> list[Chunk]:
     ]
 
 
+def indexed_chunks(chunks: list[Chunk]) -> list[tuple[Chunk, bool]]:
+    """要写进 Milvus 的切片及其在 Milvus 里的启用状态（不含文档的启停）。
+
+    父段不进 Milvus；子段要自己和父段都启用才能被检索到（设计文档 22.5 节）。
+    """
+    parent_enabled = {c.id: c.enabled for c in chunks if c.kind == KIND_PARENT}
+    return [(c, c.enabled and parent_enabled.get(c.parent_id, True)) for c in chunks if c.kind != KIND_PARENT]
+
+
+def index_metadata(chunk: Chunk) -> dict:
+    """写进 Milvus 的元数据。子段带上父段编号，检索时据此合并成父段。"""
+    return {**chunk.meta, "parent_id": chunk.parent_id} if chunk.parent_id else chunk.meta
+
+
 def embed_document(doc_id: str) -> None:
     """把准备好的切片向量化并写入 Milvus，成功后新版本生效。"""
     try:
@@ -155,9 +169,10 @@ def _embed_document(doc_id: str) -> None:
         if not chunks:
             raise EmbeddingError("没有可入库的切片，请重新切分")
 
+        indexed = indexed_chunks(chunks)
         spec = spec_for(db, kb.embedding_model_id)
         vectors = embed_texts(
-            [vector_store.embedding_text(doc_name, c.meta.get("heading_path"), c.content) for c in chunks],
+            [vector_store.embedding_text(doc_name, c.meta.get("heading_path"), c.content) for c, _ in indexed],
             spec,
         )
         rows = [
@@ -167,11 +182,11 @@ def _embed_document(doc_id: str) -> None:
                 seq=c.seq,
                 content=c.content,
                 doc_name=doc_name,
-                metadata=c.meta,
-                enabled=c.enabled and doc.enabled,
+                metadata=index_metadata(c),
+                enabled=enabled and doc.enabled,
                 vector=vector,
             )
-            for c, vector in zip(chunks, vectors, strict=True)
+            for (c, enabled), vector in zip(indexed, vectors, strict=True)
         ]
         new_ids = [c.id for c in chunks]
         old_ids = list(db.scalars(select(Chunk.id).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation)))
@@ -197,12 +212,12 @@ def _embed_document(doc_id: str) -> None:
             doc.pending_info = None
         doc.generation = target
         doc.active_chunk_config = None
-        doc.chunk_count = len(chunks)
+        doc.chunk_count = sum(c.kind != KIND_CHILD for c in chunks)
         doc.status = DOC_READY
         doc.failed_stage = None
         doc.error_message = None
         db.commit()
-        logger.info("文档 %s 入库完成，切片 %s 个", doc_id, len(chunks))
+        logger.info("文档 %s 入库完成，切片 %s 个（含子段）", doc_id, len(chunks))
     if old_key:
         try:
             storage.remove_file(old_key)
@@ -262,6 +277,13 @@ def rebuild_knowledge_base(kb_id: str) -> None:
         )
         rows = db.execute(active).all()
         chunk_ids = [chunk.id for chunk, _, _ in rows]
+        # 父段不进 Milvus；子段的启用状态同时看父段
+        parent_enabled = {c.id: c.enabled for c, _, _ in rows if c.kind == KIND_PARENT}
+        rows = [
+            (c, name, doc_enabled and c.enabled and parent_enabled.get(c.parent_id, True))
+            for c, name, doc_enabled in rows
+            if c.kind != KIND_PARENT
+        ]
         try:
             # 先确认模型能用，再删旧集合：模型不可用时不要把现有数据先删掉
             spec = spec_for(db, kb.embedding_model_id)
@@ -285,11 +307,11 @@ def rebuild_knowledge_base(kb_id: str) -> None:
                             seq=c.seq,
                             content=c.content,
                             doc_name=name,
-                            metadata=c.meta,
-                            enabled=c.enabled and doc_enabled,
+                            metadata=index_metadata(c),
+                            enabled=enabled,
                             vector=vector,
                         )
-                        for (c, name, doc_enabled), vector in zip(part, vectors, strict=True)
+                        for (c, name, enabled), vector in zip(part, vectors, strict=True)
                     ],
                 )
         except Exception as exc:

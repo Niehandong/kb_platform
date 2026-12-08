@@ -130,6 +130,9 @@ class DocumentPage(BaseModel):
 
 class ChunkOut(BaseModel):
     id: str
+    kind: str = Field(description="chunk 通用分段的切片；parent 父段；child 子段")
+    parent_id: str | None = Field(default=None, description="子段所属的父段")
+    children: list["ChunkOut"] | None = Field(default=None, description="父段下的子段，按序号排列；通用切片和子段为空")
     seq: int
     content: str
     char_count: int
@@ -141,7 +144,8 @@ class ChunkOut(BaseModel):
 
 
 class ChunkPage(BaseModel):
-    total: int
+    total: int = Field(description="通用切片或父段的总数，分页按它计")
+    child_total: int = Field(default=0, description="子段总数；通用分段的文档为 0")
     view: Literal["pending", "active"] = Field(description="pending 正在准备、尚未入库的版本；active 已入库的版本")
     items: list[ChunkOut]
 

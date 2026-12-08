@@ -27,6 +27,8 @@ from app.kb.models import (
     DOC_PENDING_CONFIRM,
     DOC_READY,
     KB_REBUILDING,
+    KIND_CHILD,
+    KIND_PARENT,
     ORIGIN_MANUAL,
     STAGE_EMBED,
     Chunk,
@@ -318,15 +320,27 @@ def list_chunks(
         )
         view = "pending" if has_pending else "active"
     generation = pending_generation if view == "pending" else doc.generation
-    query = select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation)
+    scope = (Chunk.doc_id == doc.id, Chunk.generation == generation)
+    # 分页按通用切片或父段计；父段的子段跟在 children 里一起返回
+    query = select(Chunk).where(*scope, Chunk.kind != KIND_CHILD)
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    chunks = db.scalars(query.order_by(Chunk.seq).offset((page - 1) * page_size).limit(page_size))
-    return ChunkPage(total=total, view=view, items=[chunk_out(c) for c in chunks])
+    tops = list(db.scalars(query.order_by(Chunk.seq).offset((page - 1) * page_size).limit(page_size)))
+    children: dict[str, list[Chunk]] = {}
+    parent_ids = [c.id for c in tops if c.kind == KIND_PARENT]
+    if parent_ids:
+        for child in db.scalars(select(Chunk).where(Chunk.parent_id.in_(parent_ids)).order_by(Chunk.seq)):
+            children.setdefault(child.parent_id, []).append(child)
+    child_total = db.scalar(select(func.count()).select_from(Chunk).where(*scope, Chunk.kind == KIND_CHILD)) or 0
+    items = [chunk_out(c, children.get(c.id, []) if c.kind == KIND_PARENT else None) for c in tops]
+    return ChunkPage(total=total, child_total=child_total, view=view, items=items)
 
 
-def chunk_out(chunk: Chunk) -> ChunkOut:
+def chunk_out(chunk: Chunk, children: list[Chunk] | None = None) -> ChunkOut:
     return ChunkOut(
         id=chunk.id,
+        kind=chunk.kind,
+        parent_id=chunk.parent_id,
+        children=[chunk_out(c) for c in children] if children is not None else None,
         seq=chunk.seq,
         content=chunk.content,
         char_count=chunk.char_count,
@@ -520,10 +534,10 @@ def update_document(doc_id: str, body: DocumentUpdateIn, account: CurrentAccount
     active = list(db.scalars(select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation)))
     if doc.generation > 0 and active:
         rows = []
-        for chunk in active:
-            row: dict[str, Any] = {"chunk_id": chunk.id, "enabled": chunk.enabled and enabled}
+        for chunk, chunk_enabled in tasks.indexed_chunks(active):
+            row: dict[str, Any] = {"chunk_id": chunk.id, "enabled": chunk_enabled and enabled}
             if "tags" in changes:
-                row["metadata"] = {**chunk.meta, "doc_name": doc.name}
+                row["metadata"] = {**tasks.index_metadata(chunk), "doc_name": doc.name}
             rows.append(row)
         try:
             vector_store.update_fields(kb.collection_name, rows)
