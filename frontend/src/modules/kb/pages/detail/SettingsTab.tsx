@@ -173,8 +173,8 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
           <Divider orientation="left" plain>
             默认切分设置
           </Divider>
-          <p className="muted">只影响以后上传的文档；已有文档要改切分方式，请到文档页重新切分。</p>
-          <ChunkConfigFields />
+          <p className="muted">只影响以后上传的文档；已有文档要按新参数切分，请到文档页重新切分。</p>
+          <ChunkConfigFields lockedMode={kb.chunk_config.mode} />
           <Button type="primary" htmlType="submit" loading={saving}>
             保存设置
           </Button>

@@ -88,6 +88,8 @@ interface Detail extends RetrievalLog {
   stages: {
     collections?: CollectionStage[];
     fusion?: { score_type: string; list: Ranked[] };
+    /** 父子分段的库：子段合并成父段，children 是合成它的子段（设计文档 22.6 节） */
+    parents?: { list: (Ranked & { children?: string[] })[] };
     rerank?: {
       executed: boolean;
       skipped_reason: string | null;
@@ -116,6 +118,7 @@ const STAGE_TEXT: Record<string, string> = {
   embedding: "查询向量化",
   vector_store: "向量库检索",
   merge: "合并",
+  merge_parents: "合并父段",
   rerank: "重排序",
   internal: "其他",
 };
@@ -134,6 +137,29 @@ const MODE_DESC: Record<string, string> = {
 };
 
 const score = (s: number) => <span className="num">{s.toFixed(4)}</span>;
+
+/** 子段编号 → 所属父段编号；通用分段的检索为空 */
+function parentOf(data: Detail): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const p of data.stages?.parents?.list ?? []) {
+    if (!p.chunk_id) continue;
+    for (const child of p.children ?? []) map.set(child, p.chunk_id);
+  }
+  return map;
+}
+
+/** 切片的叫法：通用切片「第 N 片」，父段「第 N 段」，子段「子段 N-M」 */
+function chunkName(data: Detail, id: string, parents: Map<string, string>): string {
+  const c = data.chunks[id];
+  if (!c) return id;
+  const parentId = parents.get(id);
+  if (parentId) {
+    const p = data.chunks[parentId];
+    return p ? `子段 ${p.seq + 1}-${c.seq + 1}` : `子段 ${c.seq + 1}`;
+  }
+  const isParent = (data.stages?.parents?.list ?? []).some((x) => x.chunk_id === id && x.children?.length);
+  return isParent ? `第 ${c.seq + 1} 段` : `第 ${c.seq + 1} 片`;
+}
 
 export default function RetrievalDetail() {
   const { retrievalId } = useParams();
@@ -168,6 +194,7 @@ export default function RetrievalDetail() {
   const topK = (cond?.request?.top_k as number | undefined) ?? data.top_k;
   const status = DETAIL_STATUS[data.detail_status];
 
+  const parents = parentOf(data);
   // 切片单元格：文档名、序号、知识库；点击即追踪
   const chunkCell = (id: string | null, hidden?: boolean): ReactNode => {
     if (hidden || !id) return <span className="muted">无权查看</span>;
@@ -181,7 +208,7 @@ export default function RetrievalDetail() {
         }}
         title="点击追踪这个切片在各步骤的名次"
       >
-        {c.doc_name ?? <span className="muted">（已清除）</span>} · 第 {c.seq + 1} 片
+        {c.doc_name ?? <span className="muted">（已清除）</span>} · {chunkName(data, id, parents)}
       </a>
     );
   };
@@ -284,8 +311,7 @@ export default function RetrievalDetail() {
               message={
                 <Space wrap>
                   <span>
-                    正在追踪：{data.chunks[traced]?.doc_name ?? "（已清除）"} · 第 {(data.chunks[traced]?.seq ?? 0) + 1}{" "}
-                    片
+                    正在追踪：{data.chunks[traced]?.doc_name ?? "（已清除）"} · {chunkName(data, traced, parents)}
                   </span>
                   <span className="num">{ranks}</span>
                 </Space>
@@ -520,7 +546,16 @@ function ResultCard({
   const thresholdNote = thresholdDropped > 0 && (
     <p className="muted">按分数下限过滤掉了 {thresholdDropped} 条召回结果。</p>
   );
-  const snippet = (id: string | null) => <SnippetCell chunk={id ? data.chunks[id] : undefined} />;
+  const childrenOf = new Map((s?.parents?.list ?? []).map((p) => [p.chunk_id, p.children ?? []]));
+  const snippet = (id: string | null) => {
+    const kids = id ? (childrenOf.get(id) ?? []) : [];
+    return (
+      <>
+        {kids.length > 0 && <MatchedTag data={data} ids={kids} />}
+        <SnippetCell chunk={id ? data.chunks[id] : undefined} />
+      </>
+    );
+  };
   const kbCol = multiKb
     ? [
         {
@@ -577,8 +612,9 @@ function ResultCard({
     );
   }
 
-  // 左：送进重排序的全部候选，按召回分数排序；右：重排序后返回的结果，按重排序分数排序
-  const recall = s?.fusion?.list ?? [];
+  // 左：送进重排序的全部候选，按召回分数排序；右：重排序后返回的结果，按重排序分数排序。
+  // 父子分段时候选是合并后的父段
+  const recall = s?.parents?.list ?? s?.fusion?.list ?? [];
   const finalList = s?.final?.list ?? [];
   const kept = new Set(finalList.map((x) => x.chunk_id).filter(Boolean));
   // 2026-12-08 起记录里有 kept；更早的记录按当时的 top_k 判断
@@ -593,7 +629,7 @@ function ResultCard({
       <div className="split-panes">
         <div style={half}>
           <div className="pane-head">
-            <b>{data.mode === "hybrid" ? "融合候选" : "召回"}</b>
+            <b>{s?.parents ? "合并父段后的候选" : data.mode === "hybrid" ? "融合候选" : "召回"}</b>
             <span className="num">{recall.length} 条</span>
             <span className="muted">按{recallType}排序</span>
             <span className="legend">
@@ -691,7 +727,12 @@ function RecallCard({ data, chunkCell, traced }: { data: Detail; chunkCell: Chun
   const s = data.stages;
   const cond = data.conditions;
   const hybrid = data.mode === "hybrid";
-  const finals = new Set((s?.final?.list ?? []).map((x) => x.chunk_id).filter(Boolean));
+  const parents = parentOf(data);
+  // 父子分段时，子段算「最终返回」看的是它的父段有没有返回
+  const finalParents = new Set((s?.final?.list ?? []).map((x) => x.chunk_id).filter(Boolean));
+  const finals = {
+    has: (id: string) => finalParents.has(id) || finalParents.has(parents.get(id) ?? ""),
+  };
   const candidateRank = new Map(
     (s?.fusion?.list ?? []).filter((x) => x.chunk_id).map((x) => [x.chunk_id as string, x.rank]),
   );
@@ -832,13 +873,43 @@ function tracePath(data: Detail, id: string | null): string | null {
   // 混合检索或多个知识库时，合并后的名次和单路名次不同，才单独列出
   if (s.fusion && (data.mode === "hybrid" || (s.collections?.length ?? 0) > 1))
     parts.push(`${data.mode === "hybrid" ? "融合" : "合并"} ${find(s.fusion.list) ?? "未进入"}`);
+  // 父子分段：之后的步骤以父段为单位，追踪子段时看它的父段
+  const parentId = parentOf(data).get(id);
+  const later = parentId ?? id;
+  if (s.parents) {
+    const p = s.parents.list.find((x) => x.chunk_id === later);
+    parts.push(`合并父段 ${p ? p.rank : "未进入"}`);
+  }
   if (s.rerank?.executed) {
-    const r = s.rerank.list.find((x) => x.chunk_id === id);
+    const r = s.rerank.list.find((x) => x.chunk_id === later);
     parts.push(`重排序 ${r ? r.after_rank : "未进入"}`);
   }
-  const final = find(s.final?.list);
+  const final = s.final?.list.find((x) => x.chunk_id === later)?.rank;
   parts.push(final ? `最终第 ${final} 名` : s.rerank?.executed ? "被重排序丢弃" : "未返回");
   return parts.join(" → ");
+}
+
+/** 父段的结果前面标出命中了几个子段，悬停列出子段摘要 */
+function MatchedTag({ data, ids }: { data: Detail; ids: string[] }) {
+  return (
+    <Popover
+      placement="left"
+      title={`命中子段 ${ids.length} 个`}
+      content={
+        <div className="snippet-full">
+          {ids.map((id) => (
+            <div key={id} style={{ marginBottom: 6 }}>
+              {data.chunks[id]?.content ?? data.chunks[id]?.snippet ?? id}
+            </div>
+          ))}
+        </div>
+      }
+    >
+      <Tag bordered={false} color="gold" style={{ marginRight: 6 }}>
+        子段 {ids.length}
+      </Tag>
+    </Popover>
+  );
 }
 
 /** 面包屑按来源回到原来的列表（设计文档 19.2 节） */

@@ -2,7 +2,7 @@ import { SearchOutlined } from "@ant-design/icons";
 import { Alert, App, Button, Card, Empty, Form, Input, Radio, Select, Space, Switch, Tag } from "antd";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { errorDetail, errorText, http, Kb, SearchResult } from "../../../api";
+import { errorDetail, errorText, http, Kb, SearchHit, SearchResult } from "../../../api";
 import PageContainer from "../../../platform/components/PageContainer";
 
 const SCORE_TEXT: Record<string, string> = {
@@ -54,12 +54,7 @@ export default function RecallTest() {
       description="输入一个问题，看知识库会返回哪些切片。应用调用召回接口时拿到的就是这些结果。知识库设置了重排序模型时，会先多召回一些候选，再按重排序模型给出的相关度排序。"
     >
       <Card title="检索条件" style={{ marginBottom: 16 }}>
-        <Form
-          form={form}
-          layout="vertical"
-          onFinish={submit}
-          initialValues={{ mode: "hybrid", rerank: true }}
-        >
+        <Form form={form} layout="vertical" onFinish={submit} initialValues={{ mode: "hybrid", rerank: true }}>
           <Form.Item label="知识库" name="kb_ids" rules={[{ required: true, message: "请至少选择一个知识库" }]}>
             <Select
               mode="multiple"
@@ -157,20 +152,66 @@ export default function RecallTest() {
                 <div className="hit-head">
                   <span className="hit-rank">{i + 1}</span>
                   <Link to={`/doc/${hit.doc_id}`}>{hit.doc_name}</Link>
-                  <span>第 {hit.seq + 1} 片</span>
+                  <span>
+                    第 {hit.seq + 1} {hit.matched_children.length ? "段" : "片"}
+                  </span>
                   {hit.metadata.heading_path && <span>{hit.metadata.heading_path}</span>}
                   {hit.metadata.page != null && <span>第 {hit.metadata.page} 页</span>}
                   {form.getFieldValue("kb_ids")?.length > 1 && <Tag bordered={false}>{hit.kb_name}</Tag>}
                   <span className="hit-score">{hit.score.toFixed(4)}</span>
                 </div>
                 <pre className="chunk-text" style={{ padding: 0 }}>
-                  {hit.content}
+                  {hit.matched_children.length ? (
+                    <MarkedText text={hit.content} marks={hit.matched_children.map((c) => c.content)} />
+                  ) : (
+                    hit.content
+                  )}
                 </pre>
+                {hit.matched_children.length > 0 && <MatchedChildren hit={hit} />}
               </div>
             ))}
           </>
         )}
       </Card>
     </PageContainer>
+  );
+}
+
+/** 父段正文里把命中的子段标出来。子段被手工改过、在父段里找不到时不标，仍在下方列出。 */
+export function MarkedText({ text, marks }: { text: string; marks: string[] }) {
+  const ranges: [number, number][] = [];
+  for (const mark of marks) {
+    const start = mark ? text.indexOf(mark) : -1;
+    if (start >= 0) ranges.push([start, start + mark.length]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  ranges.forEach(([start, end], i) => {
+    if (start < cursor) return; // 与前一个重叠时跳过
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(
+      <mark key={i} className="hit-mark">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    cursor = end;
+  });
+  parts.push(text.slice(cursor));
+  return <>{parts}</>;
+}
+
+/** 父子分段的结果：命中了父段里的哪几个子段、各自的分数 */
+export function MatchedChildren({ hit }: { hit: SearchHit }) {
+  return (
+    <div className="hit-children">
+      <span className="muted">命中子段 {hit.matched_children.length} 个：</span>
+      {hit.matched_children.map((c) => (
+        <span key={c.chunk_id} className="hit-child">
+          <span className="hit-child-text">{c.content}</span>
+          <span className="num muted">{c.score.toFixed(4)}</span>
+        </span>
+      ))}
+    </div>
   );
 }

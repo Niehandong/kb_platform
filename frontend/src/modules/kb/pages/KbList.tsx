@@ -258,7 +258,7 @@ export default function KbList() {
           </Form.Item>
           <RecallCountFields />
           <p className="muted" style={{ margin: "0 0 8px" }}>
-            默认切分设置（上传每份文档时还可以单独改）
+            默认切分设置（上传文档时还可以改参数，切分方式不能改）
           </p>
           <ChunkConfigFields />
         </Form>

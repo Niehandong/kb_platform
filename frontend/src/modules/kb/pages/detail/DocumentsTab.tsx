@@ -130,7 +130,7 @@ export default function DocumentsTab({ kb, onChanged }: { kb: Kb; onChanged: () 
               <div>
                 <Link to={`/doc/${doc.id}`}>{doc.name}</Link>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  {fileSize(doc.file_size)}，{MODE_TEXT[doc.chunk_config.effective_mode ?? doc.chunk_config.mode]}
+                  {fileSize(doc.file_size)}，{MODE_TEXT[doc.chunk_config.mode]}
                   {doc.pending_file && `，正在替换为「${doc.pending_file.name}」`}
                   {Object.entries(doc.tags).map(([k, v]) => (
                     <Tag key={k} style={{ marginLeft: 6, marginRight: 0 }}>

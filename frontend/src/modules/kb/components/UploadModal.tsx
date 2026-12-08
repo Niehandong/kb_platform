@@ -17,7 +17,7 @@ interface Props {
   onDone: () => void;
 }
 
-const ACCEPT = ".txt,.md,.docx,.pdf,.xlsx,.csv";
+const ACCEPT = ".txt,.md,.docx,.xlsx,.csv";
 
 export default function UploadModal({ open, kbId, defaultConfig, replacing, onClose, onDone }: Props) {
   const { message, modal } = App.useApp();
@@ -120,12 +120,10 @@ export default function UploadModal({ open, kbId, defaultConfig, replacing, onCl
             <InboxOutlined />
           </p>
           <p className="ant-upload-text">点击选择文件，或把文件拖到这里</p>
-          <p className="ant-upload-hint">支持 txt、md、docx、文字版 PDF、xlsx、csv。不支持扫描件和图片。</p>
+          <p className="ant-upload-hint">支持 txt、md、docx、xlsx、csv。PDF 暂不支持，请先转成 Word 或文本。</p>
         </Upload.Dragger>
-        {replacing && (
-          <p className="muted">新文件入库成功之前，现在的版本照常可以检索；中途可以取消。</p>
-        )}
-        <ChunkConfigFields />
+        {replacing && <p className="muted">新文件入库成功之前，现在的版本照常可以检索；中途可以取消。</p>}
+        <ChunkConfigFields lockedMode={defaultConfig.mode} />
         {!replacing && (
           <Form.Item label="标签" name="tags" extra="可选。检索时可以按标签筛选，例如只查某条产品线的资料。">
             <TagsEditor />

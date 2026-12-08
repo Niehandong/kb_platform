@@ -4,6 +4,7 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Empty,
   Form,
@@ -19,7 +20,19 @@ import {
 } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { canEdit, canManage, Chunk, Doc, errorCode, errorDetail, errorText, fileSize, http, Kb, MODE_TEXT } from "../../../api";
+import {
+  canEdit,
+  canManage,
+  Chunk,
+  Doc,
+  errorCode,
+  errorDetail,
+  errorText,
+  fileSize,
+  http,
+  Kb,
+  MODE_TEXT,
+} from "../../../api";
 import PageContainer from "../../../platform/components/PageContainer";
 import ChunkConfigFields from "../components/ChunkConfigFields";
 import { RetrievalLogTable } from "../components/RetrievalLogTable";
@@ -29,9 +42,25 @@ import UploadModal from "../components/UploadModal";
 const PAGE_SIZE = 30;
 type View = "pending" | "active";
 interface ChunkPage {
+  /** 通用切片或父段的总数，分页按它计 */
   total: number;
+  /** 子段总数；通用分段的文档为 0 */
+  child_total: number;
   view: View;
   items: Chunk[];
+}
+
+/** 正在编辑或新增的切片：chunk 有值是修改；否则是在 position 处新增，parent 有值时新增的是它的子段 */
+interface Editing {
+  chunk?: Chunk;
+  parent?: Chunk;
+  position?: number;
+}
+
+/** 切片在页面上的叫法：父子分段时父段叫「第 N 段」，子段叫「N-M」 */
+function chunkLabel(chunk: Chunk, parent?: Chunk): string {
+  if (chunk.kind === "child" && parent) return `子段 ${parent.seq + 1}-${chunk.seq + 1}`;
+  return chunk.kind === "parent" ? `第 ${chunk.seq + 1} 段` : `第 ${chunk.seq + 1} 片`;
 }
 
 export default function DocDetail() {
@@ -44,7 +73,10 @@ export default function DocDetail() {
   const [chunks, setChunks] = useState<ChunkPage | null>(null);
   const [view, setView] = useState<View | undefined>();
   const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<{ chunk?: Chunk; position?: number } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  // 展开了子段的父段；allOpen 为真时全部展开
+  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [allOpen, setAllOpen] = useState(false);
   const [rechunking, setRechunking] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -135,17 +167,39 @@ export default function DocDetail() {
     }
   };
 
-  const saveChunk = async () => {
-    const { content } = await editForm.validateFields();
+  const saveChunk = async (discardEdits = false) => {
+    const { content, regenerate } = await editForm.validateFields();
     setBusy(true);
     try {
-      if (editing?.chunk) await http.patch(`/chunks/${editing.chunk.id}`, { content });
-      else await http.post(`/documents/${doc.id}/chunks`, { content, position: editing?.position });
-      message.success(editing?.chunk ? "切片已修改" : "切片已添加");
+      if (editing?.chunk) {
+        await http.patch(`/chunks/${editing.chunk.id}`, {
+          content,
+          ...(editing.chunk.kind === "parent" ? { regenerate_children: regenerate, discard_edits: discardEdits } : {}),
+        });
+      } else {
+        await http.post(`/documents/${doc.id}/chunks`, {
+          content,
+          position: editing?.position,
+          parent_id: editing?.parent?.id,
+        });
+        if (editing?.parent) setOpened((prev) => new Set(prev).add(editing.parent!.id));
+      }
+      message.success(editing?.chunk ? "已修改" : "已添加");
       setEditing(null);
       await reload();
     } catch (e) {
-      message.error(errorText(e));
+      if (errorCode(e) === "EDITS_WILL_BE_LOST") {
+        modal.confirm({
+          title: "这个父段下有手工修改过的子段",
+          content: `有 ${errorDetail(e).edited_chunks} 个手工修改或新增的子段，按新正文重新生成后它们会被覆盖。`,
+          okText: "覆盖并重新生成",
+          okButtonProps: { danger: true },
+          cancelText: "再想想",
+          onOk: () => saveChunk(true),
+        });
+      } else {
+        message.error(errorText(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -154,23 +208,26 @@ export default function DocDetail() {
   const toggleChunk = async (chunk: Chunk, enabled: boolean) => {
     try {
       await http.patch(`/chunks/${chunk.id}`, { enabled });
-      message.success(enabled ? "已启用" : "已停用，不再参与检索");
+      const children = chunk.kind === "parent" ? "，它的子段也跟着" + (enabled ? "恢复" : "停用") : "";
+      message.success(enabled ? `已启用${children}` : `已停用，不再参与检索${children}`);
       await loadChunks();
     } catch (e) {
       message.error(errorText(e));
     }
   };
 
-  const removeChunk = (chunk: Chunk) =>
+  const removeChunk = (chunk: Chunk, parent?: Chunk) =>
     modal.confirm({
-      title: `删除第 ${chunk.seq + 1} 片？`,
-      content: "删除后不能恢复。只是暂时不想让它被搜到，可以改用停用。",
+      title: `删除${chunkLabel(chunk, parent)}？`,
+      content:
+        (chunk.kind === "parent" ? `它下面的 ${chunk.children?.length ?? 0} 个子段会一起删除。` : "") +
+        "删除后不能恢复。只是暂时不想让它被搜到，可以改用停用。",
       okText: "删除",
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
           await http.delete(`/chunks/${chunk.id}`);
-          message.success("切片已删除");
+          message.success("已删除");
           await reload();
         } catch (e) {
           message.error(errorText(e));
@@ -209,8 +266,107 @@ export default function DocDetail() {
     }
   };
 
-  const mode = doc.chunk_config.effective_mode ?? doc.chunk_config.mode;
-  const fellBack = doc.chunk_config.mode === "heading" && doc.chunk_config.effective_mode === "length";
+  const parentChild = doc.chunk_config.mode === "parent_child";
+  const unit = parentChild ? "段" : "片";
+  const isOpen = (chunk: Chunk) => allOpen || opened.has(chunk.id);
+  const toggleOpen = (chunk: Chunk) =>
+    setOpened((prev) => {
+      const next = new Set(prev);
+      if (next.has(chunk.id)) next.delete(chunk.id);
+      else next.add(chunk.id);
+      return next;
+    });
+
+  // 一个切片的标题栏：标签、启停、修改、删除
+  const chunkMeta = (chunk: Chunk, parent?: Chunk) => (
+    <div className="chunk-meta">
+      <span className="grow">
+        {chunk.kind === "child" && <span className="chunk-child-seq num">{chunkLabel(chunk, parent)}</span>}
+        {chunk.metadata.heading_path && <span>{chunk.metadata.heading_path}</span>}
+        {chunk.metadata.page != null && <span style={{ marginLeft: 8 }}>第 {chunk.metadata.page} 页</span>}
+        {!chunk.metadata.heading_path && chunk.metadata.page == null && (
+          <span className="num" style={chunk.kind === "child" ? { marginLeft: 8 } : undefined}>
+            {chunk.char_count} 字
+          </span>
+        )}
+      </span>
+      {chunk.origin === "manual" && <Tag color="blue">手工新增</Tag>}
+      {chunk.is_edited && <Tag color="blue">已修改</Tag>}
+      {!chunk.enabled && <Tag>已停用</Tag>}
+      {manageable && shown === "active" && (
+        <Button
+          type="link"
+          size="small"
+          onClick={() => {
+            setHitChunk(chunk);
+            document.getElementById("retrieval-hits")?.scrollIntoView({ behavior: "smooth" });
+          }}
+        >
+          检索命中
+        </Button>
+      )}
+      {chunksEditable && (
+        <Space size={2}>
+          <Switch
+            size="small"
+            checked={chunk.enabled}
+            aria-label={`${chunkLabel(chunk, parent)}是否参与检索`}
+            onChange={(v) => toggleChunk(chunk, v)}
+          />
+          <Button
+            type="link"
+            size="small"
+            onClick={() => {
+              setEditing({ chunk, parent });
+              editForm.setFieldsValue({ content: chunk.content, regenerate: true });
+            }}
+          >
+            修改
+          </Button>
+          <Button type="link" size="small" danger onClick={() => removeChunk(chunk, parent)}>
+            删除
+          </Button>
+        </Space>
+      )}
+    </div>
+  );
+
+  // 父段下的子段：默认收起，展开后可以逐个维护
+  const childList = (parent: Chunk) => {
+    const children = parent.children ?? [];
+    const open = isOpen(parent);
+    return (
+      <div className="chunk-children">
+        <Button type="link" size="small" className="chunk-children-toggle" onClick={() => toggleOpen(parent)}>
+          {open ? "收起子段" : `展开子段（${children.length} 个）`}
+        </Button>
+        {open && (
+          <>
+            {children.map((child) => (
+              <div key={child.id} className={`chunk-child${child.enabled && parent.enabled ? "" : " is-disabled"}`}>
+                {chunkMeta(child, parent)}
+                <pre className="chunk-text">{child.content}</pre>
+              </div>
+            ))}
+            {chunksEditable && (
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                className="muted"
+                onClick={() => {
+                  setEditing({ parent, position: children.length });
+                  editForm.setFieldsValue({ content: "" });
+                }}
+              >
+                添加子段
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <PageContainer
@@ -228,8 +384,17 @@ export default function DocDetail() {
           column={{ xs: 1, md: 3 }}
           items={[
             { key: "size", label: "文件大小", children: fileSize(doc.file_size) },
-            { key: "mode", label: "切分方式", children: MODE_TEXT[mode] },
-            { key: "count", label: "切片", children: <span className="num">{doc.chunk_count} 片</span> },
+            { key: "mode", label: "切分方式", children: MODE_TEXT[doc.chunk_config.mode] },
+            {
+              key: "count",
+              label: "切片",
+              children: (
+                <span className="num">
+                  {doc.chunk_count} {unit}
+                  {parentChild && chunks ? `，子段 ${chunks.child_total} 个` : ""}
+                </span>
+              ),
+            },
             ...(doc.pending_file
               ? [
                   {
@@ -317,14 +482,6 @@ export default function DocDetail() {
           }
         />
       )}
-      {fellBack && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="这份文档里没有识别到标题，已改为按长度切分。"
-        />
-      )}
 
       <Card
         title="切片"
@@ -343,7 +500,14 @@ export default function DocDetail() {
                 ]}
               />
             )}
-            <span className="muted num">{chunks ? `共 ${chunks.total} 片` : ""}</span>
+            {parentChild && (
+              <Button size="small" onClick={() => setAllOpen((v) => !v)}>
+                {allOpen ? "全部收起" : "全部展开子段"}
+              </Button>
+            )}
+            <span className="muted num">
+              {chunks ? `共 ${chunks.total} ${unit}` + (parentChild ? `，子段 ${chunks.child_total} 个` : "") : ""}
+            </span>
           </Space>
         }
       >
@@ -362,56 +526,9 @@ export default function DocDetail() {
                 <div key={chunk.id} className={`chunk${chunk.enabled ? "" : " is-disabled"}`}>
                   <span className="chunk-seq">{chunk.seq + 1}</span>
                   <div className="chunk-body">
-                    <div className="chunk-meta">
-                      <span className="grow">
-                        {chunk.metadata.heading_path && <span>{chunk.metadata.heading_path}</span>}
-                        {chunk.metadata.page != null && (
-                          <span style={{ marginLeft: 8 }}>第 {chunk.metadata.page} 页</span>
-                        )}
-                        {!chunk.metadata.heading_path && chunk.metadata.page == null && (
-                          <span>{chunk.char_count} 字</span>
-                        )}
-                      </span>
-                      {chunk.origin === "manual" && <Tag color="blue">手工新增</Tag>}
-                      {chunk.is_edited && <Tag color="blue">已修改</Tag>}
-                      {!chunk.enabled && <Tag>已停用</Tag>}
-                      {manageable && shown === "active" && (
-                        <Button
-                          type="link"
-                          size="small"
-                          onClick={() => {
-                            setHitChunk(chunk);
-                            document.getElementById("retrieval-hits")?.scrollIntoView({ behavior: "smooth" });
-                          }}
-                        >
-                          检索命中
-                        </Button>
-                      )}
-                      {chunksEditable && (
-                        <Space size={2}>
-                          <Switch
-                            size="small"
-                            checked={chunk.enabled}
-                            aria-label={`第 ${chunk.seq + 1} 片是否参与检索`}
-                            onChange={(v) => toggleChunk(chunk, v)}
-                          />
-                          <Button
-                            type="link"
-                            size="small"
-                            onClick={() => {
-                              setEditing({ chunk });
-                              editForm.setFieldsValue({ content: chunk.content });
-                            }}
-                          >
-                            修改
-                          </Button>
-                          <Button type="link" size="small" danger onClick={() => removeChunk(chunk)}>
-                            删除
-                          </Button>
-                        </Space>
-                      )}
-                    </div>
+                    {chunkMeta(chunk)}
                     <pre className="chunk-text">{chunk.content}</pre>
+                    {chunk.kind === "parent" && childList(chunk)}
                   </div>
                   {chunksEditable && (
                     <Button
@@ -425,7 +542,7 @@ export default function DocDetail() {
                         editForm.setFieldsValue({ content: "" });
                       }}
                     >
-                      在这一片后面添加
+                      在这一{unit}后面添加
                     </Button>
                   )}
                 </div>
@@ -454,7 +571,7 @@ export default function DocDetail() {
           extra={
             hitChunk && (
               <Tag closable bordered={false} color="blue" onClose={() => setHitChunk(null)}>
-                只看第 {hitChunk.seq + 1} 片
+                只看{hitChunk.kind === "child" ? "这个子段" : chunkLabel(hitChunk)}
               </Tag>
             )
           }
@@ -462,19 +579,23 @@ export default function DocDetail() {
           <p className="muted" style={{ marginTop: 0 }}>
             涉及这份文档的检索。「进了候选但没返回」说明它被召回了，但在粗排或精排后排到了返回条数之外。
           </p>
-          <RetrievalLogTable
-            key={hitChunk?.id ?? "doc"}
-            docId={hitChunk ? undefined : doc.id}
-            chunkId={hitChunk?.id}
-          />
+          <RetrievalLogTable key={hitChunk?.id ?? "doc"} docId={hitChunk ? undefined : doc.id} chunkId={hitChunk?.id} />
         </Card>
       )}
 
       <Modal
-        title={editing?.chunk ? `修改第 ${editing.chunk.seq + 1} 片` : "添加切片"}
+        title={
+          editing?.chunk
+            ? `修改${chunkLabel(editing.chunk, editing.parent)}`
+            : editing?.parent
+              ? `在${chunkLabel(editing.parent)}下添加子段`
+              : parentChild
+                ? "添加父段"
+                : "添加切片"
+        }
         open={Boolean(editing)}
         onCancel={() => setEditing(null)}
-        onOk={saveChunk}
+        onOk={() => saveChunk()}
         okText="保存"
         confirmLoading={busy}
         width={720}
@@ -489,6 +610,20 @@ export default function DocDetail() {
           >
             <Input.TextArea autoSize={{ minRows: 8, maxRows: 22 }} maxLength={4000} showCount />
           </Form.Item>
+          {editing?.chunk?.kind === "parent" && (
+            <Form.Item
+              name="regenerate"
+              valuePropName="checked"
+              extra="勾上：按子段规则把新正文重新切成子段，替换原来的子段。不勾：只改父段，子段保持不变。"
+            >
+              <Checkbox>按新正文重新生成子段</Checkbox>
+            </Form.Item>
+          )}
+          {!editing?.chunk && parentChild && !editing?.parent && (
+            <p className="muted" style={{ margin: 0 }}>
+              保存后会按子段规则自动切出子段。
+            </p>
+          )}
         </Form>
       </Modal>
 
@@ -512,7 +647,7 @@ export default function DocDetail() {
           preserve={false}
           initialValues={{ chunk_config: { ...doc.chunk_config } }}
         >
-          <ChunkConfigFields />
+          <ChunkConfigFields lockedMode={kb.chunk_config.mode} />
         </Form>
       </Modal>
 

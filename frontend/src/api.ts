@@ -84,13 +84,17 @@ export interface Account {
   created_at: string;
 }
 
+/** 切分方式：建库时选定，之后不能改（设计文档第 22 章） */
+export type ChunkMode = "general" | "parent_child";
+
+/** 切分设置。通用分段用 separator、max_length、overlap；父子分段用 separator、max_length 和子段两项 */
 export interface ChunkConfig {
-  mode: "separator" | "length" | "heading";
+  mode: ChunkMode;
   separator: string;
-  chunk_size: number;
-  overlap: number;
-  heading_level: number;
-  effective_mode?: string;
+  max_length: number;
+  overlap?: number;
+  child_separator?: string;
+  child_max_length?: number;
 }
 
 export interface Kb {
@@ -233,6 +237,11 @@ export interface Doc {
 
 export interface Chunk {
   id: string;
+  /** chunk 通用切片；parent 父段；child 子段 */
+  kind: "chunk" | "parent" | "child";
+  parent_id: string | null;
+  /** 父段下的子段；通用切片和子段为空 */
+  children: Chunk[] | null;
   seq: number;
   content: string;
   char_count: number;
@@ -262,6 +271,8 @@ export interface SearchHit {
   content: string;
   score: number;
   metadata: { heading_path?: string | null; page?: number | null; tags?: Record<string, string> };
+  /** 父子分段的库：这条结果是父段，这里是命中的子段；通用切片为空 */
+  matched_children: { chunk_id: string; seq: number; content: string; score: number }[];
 }
 
 export interface SearchResult {
@@ -313,7 +324,7 @@ export interface Page<T> {
 // ---------- 显示用的文字 ----------
 
 export const LEVEL_TEXT: Record<Level, string> = { read: "只读", edit: "编辑", manage: "管理" };
-export const MODE_TEXT: Record<string, string> = { separator: "按分隔符", length: "按长度", heading: "按标题层级" };
+export const MODE_TEXT: Record<string, string> = { general: "通用分段", parent_child: "父子分段" };
 export const STATUS_TEXT: Record<DocStatus, string> = {
   parsing: "解析中",
   pending_confirm: "待确认",
@@ -321,13 +332,18 @@ export const STATUS_TEXT: Record<DocStatus, string> = {
   ready: "可用",
   failed: "失败",
 };
-export const DEFAULT_CHUNK_CONFIG: ChunkConfig = {
-  mode: "length",
-  separator: "\\n\\n",
-  chunk_size: 500,
-  overlap: 50,
-  heading_level: 2,
+/** 各切分方式的默认参数，与后端一致 */
+export const DEFAULT_CHUNK_CONFIGS: Record<ChunkMode, ChunkConfig> = {
+  general: { mode: "general", separator: "\\n\\n", max_length: 500, overlap: 50 },
+  parent_child: {
+    mode: "parent_child",
+    separator: "\\n\\n",
+    max_length: 1000,
+    child_separator: "\\n",
+    child_max_length: 200,
+  },
 };
+export const DEFAULT_CHUNK_CONFIG = DEFAULT_CHUNK_CONFIGS.general;
 
 export const canEdit = (level: Level) => level === "edit" || level === "manage";
 export const canManage = (level: Level) => level === "manage";
