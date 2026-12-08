@@ -7,7 +7,6 @@ from pathlib import PurePath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
-from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -17,7 +16,7 @@ from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
 from app.config import get_settings
-from app.kb.api_kb import get_kb
+from app.kb.api_kb import chunk_config_for, get_kb
 from app.kb.ingest import storage, tasks, vector_store
 from app.kb.ingest.chunking import ChunkConfig
 from app.kb.ingest.parsers import SUPPORTED_TYPES
@@ -41,6 +40,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["文档"])
 
 _UNSUPPORTED_HINTS = {
+    "pdf": "PDF 暂不支持，请转成 Word 或文本后上传",
     "doc": "不支持旧的 doc 格式，请另存为 docx 后上传",
     "xls": "不支持旧的 xls 格式，请另存为 xlsx 后上传",
     "ppt": "暂不支持演示文稿",
@@ -89,9 +89,7 @@ def doc_out(db: Session, doc: Document, edited: int | None = None) -> DocumentOu
             "replacing": doc.generation > 0 and doc.status != DOC_READY,
             "edited_chunks": edited,
             "pending_file": (
-                {k: doc.pending_info[k] for k in ("name", "file_type", "file_size")}
-                if doc.pending_info
-                else None
+                {k: doc.pending_info[k] for k in ("name", "file_type", "file_size")} if doc.pending_info else None
             ),
         }
     )
@@ -136,8 +134,7 @@ def _require_edits_discarded(db: Session, doc: Document, discard: bool) -> None:
         raise AppError(
             409,
             "EDITS_WILL_BE_LOST",
-            f"这份文档有 {edited} 个手工修改或新增的切片，继续操作后它们将丢失。"
-            "确认要继续请勾选「丢弃手工修改」",
+            f"这份文档有 {edited} 个手工修改或新增的切片，继续操作后它们将丢失。确认要继续请勾选「丢弃手工修改」",
             {"edited_chunks": edited},
         )
 
@@ -151,14 +148,12 @@ def _parse_json_form(text: str | None, what: str) -> Any:
         raise AppError(400, "INVALID_PARAM", f"{what}不是合法的 JSON") from exc
 
 
-def _parse_chunk_config(text: str | None, default: dict[str, Any]) -> ChunkConfig:
+def _parse_chunk_config(text: str | None, default: dict[str, Any], kb: KnowledgeBase) -> ChunkConfig:
+    """上传、替换时的切分设置：没传就用 default；方式必须与知识库相同。"""
     raw = _parse_json_form(text, "切分设置")
-    base = {k: v for k, v in default.items() if k != "effective_mode"}
-    try:
-        return ChunkConfig.model_validate(raw if raw is not None else base)
-    except ValidationError as exc:
-        reasons = "；".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
-        raise AppError(400, "INVALID_PARAM", f"切分设置不正确：{reasons}") from exc
+    if raw is not None and not isinstance(raw, dict):
+        raise AppError(400, "INVALID_PARAM", "切分设置应为 JSON 对象")
+    return chunk_config_for(kb, raw if raw is not None else default)
 
 
 def validate_tags(raw: Any) -> dict[str, str]:
@@ -166,14 +161,11 @@ def validate_tags(raw: Any) -> dict[str, str]:
         isinstance(raw, dict)
         and len(raw) <= 20
         and all(
-            isinstance(k, str) and 0 < len(k) <= 32 and isinstance(v, str) and len(v) <= 128
-            for k, v in raw.items()
+            isinstance(k, str) and 0 < len(k) <= 32 and isinstance(v, str) and len(v) <= 128 for k, v in raw.items()
         )
     )
     if not ok:
-        raise AppError(
-            400, "INVALID_PARAM", "标签应为键值对，最多 20 个，键不超过 32 个字，值不超过 128 个字"
-        )
+        raise AppError(400, "INVALID_PARAM", "标签应为键值对，最多 20 个，键不超过 32 个字，值不超过 128 个字")
     return raw
 
 
@@ -230,15 +222,13 @@ async def upload_document(
     account: CurrentAccount,
     db: Db,
     file: Annotated[UploadFile, File()],
-    chunk_config: Annotated[
-        str | None, Form(description="切分设置的 JSON；不填则使用知识库的默认设置")
-    ] = None,
+    chunk_config: Annotated[str | None, Form(description="切分设置的 JSON；不填则使用知识库的默认设置")] = None,
     tags: Annotated[str | None, Form(description='自定义标签的 JSON，如 {"产品线": "划线机"}')] = None,
     auto_confirm: Annotated[bool, Form(description="跳过人工确认，解析后直接入库")] = False,
 ) -> DocumentOut:
     kb, _ = get_kb(db, account, kb_id, LEVEL_EDIT)
     require_writable(kb)
-    config = _parse_chunk_config(chunk_config, kb.chunk_config)
+    config = _parse_chunk_config(chunk_config, kb.chunk_config, kb)
     raw_tags = _parse_json_form(tags, "标签")
     tag_values = validate_tags(raw_tags) if raw_tags is not None else {}
     name, extension, data, sha256 = await _read_upload(file)
@@ -257,7 +247,7 @@ async def upload_document(
         sha256=sha256,
         status=DOC_PARSING,
         auto_confirm=auto_confirm,
-        chunk_config=config.model_dump(),
+        chunk_config=config.stored(),
         tags=tag_values,
         created_by=account.id,
     )
@@ -294,9 +284,7 @@ def list_documents(
     if status:
         query = query.where(Document.status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    docs = list(
-        db.scalars(query.order_by(Document.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
-    )
+    docs = list(db.scalars(query.order_by(Document.created_at.desc()).offset((page - 1) * page_size).limit(page_size)))
     edited = edited_chunk_counts(db, docs)
     return DocumentPage(total=total, items=[doc_out(db, d, edited.get(d.id, 0)) for d in docs])
 
@@ -372,7 +360,7 @@ def rechunk(doc_id: str, body: RechunkIn, account: CurrentAccount, db: Db) -> Do
     if doc.generation > 0:
         _require_edits_discarded(db, doc, body.discard_edits)
     _keep_active_chunk_config(doc)
-    doc.chunk_config = body.chunk_config.model_dump()
+    doc.chunk_config = chunk_config_for(kb, body.chunk_config).stored()
     # 重新切分就是为了看新的切分效果，所以一律先预览再确认，不沿用上传时的「跳过确认」
     doc.auto_confirm = False
     doc.status = DOC_PARSING
@@ -392,9 +380,7 @@ def rechunk(doc_id: str, body: RechunkIn, account: CurrentAccount, db: Db) -> Do
     return doc_out(db, doc)
 
 
-@router.post(
-    "/documents/{doc_id}/confirm", response_model=DocumentOut, summary="确认切片无误，开始向量化入库"
-)
+@router.post("/documents/{doc_id}/confirm", response_model=DocumentOut, summary="确认切片无误，开始向量化入库")
 def confirm(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     doc, kb = get_document(db, account, doc_id, LEVEL_EDIT)
     require_status(doc, (DOC_PENDING_CONFIRM,), "确认入库")
@@ -405,9 +391,7 @@ def confirm(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     return doc_out(db, doc)
 
 
-@router.post(
-    "/documents/{doc_id}/retry", response_model=DocumentOut, summary="重试失败的文档，从失败的那一步继续"
-)
+@router.post("/documents/{doc_id}/retry", response_model=DocumentOut, summary="重试失败的文档，从失败的那一步继续")
 def retry(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     doc, kb = get_document(db, account, doc_id, LEVEL_EDIT)
     require_status(doc, (DOC_FAILED,), "重试")
@@ -437,16 +421,14 @@ async def replace_document(
     account: CurrentAccount,
     db: Db,
     file: Annotated[UploadFile, File()],
-    chunk_config: Annotated[
-        str | None, Form(description="切分设置的 JSON；不填则沿用这份文档现在的设置")
-    ] = None,
+    chunk_config: Annotated[str | None, Form(description="切分设置的 JSON；不填则沿用这份文档现在的设置")] = None,
     auto_confirm: Annotated[bool, Form(description="跳过人工确认，解析后直接入库")] = False,
     discard_edits: Annotated[bool, Form(description="确认丢弃已入库版本中手工修改过的切片")] = False,
 ) -> DocumentOut:
     doc, kb = get_document(db, account, doc_id, LEVEL_EDIT)
     require_status(doc, (DOC_READY,), "替换")
     _require_edits_discarded(db, doc, discard_edits)
-    config = _parse_chunk_config(chunk_config, doc.chunk_config)
+    config = _parse_chunk_config(chunk_config, doc.chunk_config, kb)
     name, extension, data, sha256 = await _read_upload(file)
     if sha256 == doc.sha256:
         raise AppError(409, "DUPLICATE_DOCUMENT", "新文件与当前版本的内容完全相同", {"document_id": doc.id})
@@ -457,7 +439,7 @@ async def replace_document(
     doc.pending_storage_key = key
     doc.pending_info = {"name": name, "file_type": extension, "file_size": len(data), "sha256": sha256}
     _keep_active_chunk_config(doc)
-    doc.chunk_config = config.model_dump()
+    doc.chunk_config = config.stored()
     doc.auto_confirm = auto_confirm
     doc.status = DOC_PARSING
     doc.failed_stage = None
@@ -498,15 +480,11 @@ def cancel_replace(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     doc.error_message = None
     doc.chunk_count = (
         db.scalar(
-            select(func.count())
-            .select_from(Chunk)
-            .where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation)
+            select(func.count()).select_from(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation)
         )
         or 0
     )
-    log_operation(
-        db, account.id, "doc.cancel_replace", "document", doc.id, kb_id=kb.id, detail={"name": doc.name}
-    )
+    log_operation(db, account.id, "doc.cancel_replace", "document", doc.id, kb_id=kb.id, detail={"name": doc.name})
     db.commit()
     if pending_key:
         try:

@@ -76,14 +76,10 @@ def _clean(content: str) -> str:
     return content
 
 
-def _vector(
-    db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str
-) -> list[float]:
+def _vector(db: Session, kb: KnowledgeBase, doc: Document, chunk_meta: dict[str, Any], content: str) -> list[float]:
     try:
         spec = spec_for(db, kb.embedding_model_id)
-        return embed_query(
-            vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec
-        )
+        return embed_query(vector_store.embedding_text(doc.name, chunk_meta.get("heading_path"), content), spec)
     except EmbeddingError as exc:
         logger.warning("切片向量化失败：%s", exc)
         raise AppError(503, "EMBEDDING_UNAVAILABLE", f"向量模型暂时不能调用，修改未保存：{exc}") from exc
@@ -115,9 +111,7 @@ def _row(chunk: Chunk, doc: Document, vector: list[float]) -> dict[str, Any]:
 def _shift(db: Session, doc: Document, generation: int, from_seq: int, delta: int) -> list[dict[str, Any]]:
     """把序号不小于 from_seq 的切片整体前移或后移，返回它们在 Milvus 中需要更新的序号。"""
     moved = list(
-        db.scalars(
-            select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation, Chunk.seq >= from_seq)
-        )
+        db.scalars(select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation, Chunk.seq >= from_seq))
     )
     for chunk in moved:
         chunk.seq += delta
@@ -171,11 +165,7 @@ def create_chunk(doc_id: str, body: ChunkCreateIn, account: CurrentAccount, db: 
     content = _clean(body.content)
 
     count = (
-        db.scalar(
-            select(func.count())
-            .select_from(Chunk)
-            .where(Chunk.doc_id == doc.id, Chunk.generation == generation)
-        )
+        db.scalar(select(func.count()).select_from(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == generation))
         or 0
     )
     position = count if body.position is None else min(body.position, count)

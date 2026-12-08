@@ -170,9 +170,7 @@ def _copy_hits(conn: Connection, rows: list[dict[str, Any]]) -> None:
             copy.write_row([row[c] for c in _HIT_COLUMNS])
 
 
-def _levels(
-    db: Session, account: Account, scope: set[str] | None, kb_ids: list[str] | None = None
-) -> dict[str, str]:
+def _levels(db: Session, account: Account, scope: set[str] | None, kb_ids: list[str] | None = None) -> dict[str, str]:
     """账号的有效权限，再与密钥限定的范围取交集。"""
     if scope is not None:
         kb_ids = list(scope) if kb_ids is None else [k for k in kb_ids if k in scope]
@@ -182,9 +180,7 @@ def _levels(
     return levels if scope is None else {k: v for k, v in levels.items() if k in scope}
 
 
-def _authorized_kbs(
-    db: Session, account: Account, kb_ids: list[str], scope: set[str] | None
-) -> list[KnowledgeBase]:
+def _authorized_kbs(db: Session, account: Account, kb_ids: list[str], scope: set[str] | None) -> list[KnowledgeBase]:
     """只要有一个知识库不存在或无权限，整个请求拒绝，不悄悄跳过。"""
     levels = _levels(db, account, scope, kb_ids)
     kbs = {
@@ -243,8 +239,7 @@ def _resolve_kbs(
         raise AppError(
             400,
             "TOO_MANY_KBS",
-            f"这把密钥能访问 {len(kbs)} 个知识库，一次最多检索 {MAX_KBS} 个。"
-            "请在「我的密钥」里给这把密钥限定知识库",
+            f"这把密钥能访问 {len(kbs)} 个知识库，一次最多检索 {MAX_KBS} 个。请在「我的密钥」里给这把密钥限定知识库",
             {"accessible": len(kbs), "max": MAX_KBS},
         )
     usable, skipped = [], []
@@ -275,9 +270,7 @@ def _model_names(db: Session, model_ids: set[str]) -> dict[str, str]:
     return dict(db.execute(select(ProviderModel.id, ProviderModel.name).where(ProviderModel.id.in_(model_ids))).all())
 
 
-def _search(
-    db: Session, account: Account, body: SearchIn, scope: set[str] | None, trace: RetrievalTrace
-) -> SearchOut:
+def _search(db: Session, account: Account, body: SearchIn, scope: set[str] | None, trace: RetrievalTrace) -> SearchOut:
     trace.stage = STAGE_RESOLVE
     with trace.timed("resolve"):
         kbs, skipped = _resolve_kbs(db, account, body, scope)

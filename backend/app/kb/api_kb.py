@@ -1,9 +1,10 @@
 """知识库与授权的接口。"""
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -23,6 +24,7 @@ from app.common.clients import enqueue
 from app.common.db import new_id
 from app.common.errors import AppError
 from app.kb.ingest import tasks, vector_store
+from app.kb.ingest.chunking import ChunkConfig, ChunkModeLocked, with_mode
 from app.kb.models import (
     DOC_EMBEDDING,
     DOC_PARSING,
@@ -143,7 +145,7 @@ def create_kb(body: KbCreateIn, account: CurrentAccount, db: Db) -> KbOut:
         rerank_model_id=reranker.id if reranker else None,
         recall_top_k=body.recall_top_k,
         rerank_top_n=body.rerank_top_n,
-        chunk_config=body.chunk_config.model_dump(),
+        chunk_config=body.chunk_config.stored(),
         status=KB_ACTIVE,
         created_by=account.id,
     )
@@ -202,6 +204,19 @@ def get_kb_detail(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     return _out(db, kb, level, _document_count(db, kb.id))
 
 
+def chunk_config_for(kb: KnowledgeBase, config: ChunkConfig | dict[str, Any]) -> ChunkConfig:
+    """按知识库的切分方式确定最终设置（设计文档 22.2 节）：没写方式的补上，写了不同方式的拒绝。"""
+    try:
+        if isinstance(config, dict):
+            config = ChunkConfig.model_validate(config)
+        return with_mode(config, kb.chunk_config.get("mode", "general"))
+    except ChunkModeLocked as exc:
+        raise AppError(400, "CHUNK_MODE_LOCKED", str(exc)) from exc
+    except ValidationError as exc:
+        reasons = "；".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
+        raise AppError(400, "INVALID_PARAM", f"切分设置不正确：{reasons}") from exc
+
+
 @router.patch(
     "/knowledge-bases/{kb_id}",
     response_model=KbOut,
@@ -217,6 +232,8 @@ def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> 
         for name in ("name", "description", "is_public", "rerank_model_id", "recall_top_k", "rerank_top_n")
     )
     kb, level = get_kb(db, account, kb_id, LEVEL_MANAGE if needs_manage else LEVEL_EDIT)
+    if body.chunk_config is not None:
+        changes["chunk_config"] = chunk_config_for(kb, body.chunk_config).stored()
     if changes.get("rerank_top_n", kb.rerank_top_n) > changes.get("recall_top_k", kb.recall_top_k):
         raise AppError(400, "INVALID_PARAM", "返回数量不能大于召回数量")
     if changes.get("rerank_model_id") and changes["rerank_model_id"] != kb.rerank_model_id:
@@ -290,9 +307,7 @@ def rebuild_kb(kb_id: str, account: CurrentAccount, db: Db) -> KbOut:
     if kb.status == KB_REBUILDING and kb.rebuild_error is None:
         raise AppError(409, "INVALID_STATUS", "正在重建索引，请等待完成")
     _start_rebuild(db, kb)
-    log_operation(
-        db, account.id, "kb.rebuild", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name}
-    )
+    log_operation(db, account.id, "kb.rebuild", "knowledge_base", kb.id, kb_id=kb.id, detail={"name": kb.name})
     db.commit()
     enqueue(tasks.rebuild_knowledge_base, kb.id, timeout=6 * 3600)
     return _out(db, kb, level, _document_count(db, kb.id))

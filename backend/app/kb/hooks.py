@@ -77,9 +77,7 @@ def recover() -> dict[str, list[str]]:
             )
         ).all()
         for kb_id, status in kbs:
-            plan["rebuild_knowledge_base" if status == KB_REBUILDING else "delete_knowledge_base"].append(
-                kb_id
-            )
+            plan["rebuild_knowledge_base" if status == KB_REBUILDING else "delete_knowledge_base"].append(kb_id)
     return requeue(
         plan,
         {name: getattr(tasks, name) for name in JOB_NAMES},

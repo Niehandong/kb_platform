@@ -62,7 +62,9 @@ class KbOut(BaseModel):
     embedding_model: str = Field(description="向量模型名")
     embedding_dim: int
     embedding_provider: str | None = Field(description="向量模型所在的模型连接名称")
-    model_problem: str | None = Field(description="向量模型暂时不能调用的原因；能用时为空。不能用时无法入库和做向量检索")
+    model_problem: str | None = Field(
+        description="向量模型暂时不能调用的原因；能用时为空。不能用时无法入库和做向量检索"
+    )
     rerank_model_id: str | None = Field(description="重排序模型；为空表示不重排序")
     rerank_model: str | None = Field(description="重排序模型名")
     rerank_provider: str | None = Field(description="重排序模型所在的模型连接名称")
@@ -140,9 +142,7 @@ class ChunkOut(BaseModel):
 
 class ChunkPage(BaseModel):
     total: int
-    view: Literal["pending", "active"] = Field(
-        description="pending 正在准备、尚未入库的版本；active 已入库的版本"
-    )
+    view: Literal["pending", "active"] = Field(description="pending 正在准备、尚未入库的版本；active 已入库的版本")
     items: list[ChunkOut]
 
 
@@ -163,6 +163,4 @@ class ChunkUpdateIn(BaseModel):
 
 class ChunkCreateIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
-    position: int | None = Field(
-        default=None, ge=0, description="插入到这个序号的位置，其后的切片顺延；不填则加在最后"
-    )
+    position: int | None = Field(default=None, ge=0, description="插入到这个序号的位置，其后的切片顺延；不填则加在最后")

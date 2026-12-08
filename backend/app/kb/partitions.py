@@ -86,7 +86,9 @@ def create_default(conn: Connection, table: str) -> None:
 def existing_months(conn: Connection, table: str) -> list[date]:
     """已有的月份分区。"""
     names = conn.scalars(
-        text("SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = CAST(:t AS regclass)"),
+        text(
+            "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = CAST(:t AS regclass)"
+        ),
         {"t": table},
     ).all()
     months = []

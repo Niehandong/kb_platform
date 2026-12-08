@@ -10,9 +10,9 @@ from sqlalchemy import delete, func, select, update
 from app import authclient as auth
 from app.audit.service import log_operation
 from app.common.clients import enqueue
-from app.common.db import SessionLocal
+from app.common.db import SessionLocal, new_id
 from app.kb.ingest import storage, vector_store
-from app.kb.ingest.chunking import ChunkConfig, ChunkingError, chunk_document
+from app.kb.ingest.chunking import ChunkConfig, ChunkingError, Draft, chunk_text
 from app.kb.ingest.parsers import ParseError, parse_file
 from app.kb.models import (
     DOC_EMBEDDING,
@@ -22,6 +22,9 @@ from app.kb.models import (
     DOC_READY,
     KB_ACTIVE,
     KB_REBUILDING,
+    KIND_CHILD,
+    KIND_CHUNK,
+    KIND_PARENT,
     STAGE_EMBED,
     STAGE_PARSE,
     SYNC_FAILED,
@@ -67,36 +70,61 @@ def _parse_document(doc_id: str) -> None:
             logger.info("文档 %s 不存在或不在解析状态，跳过", doc_id)
             return
         data = storage.get_file(doc.pending_storage_key or doc.storage_key)
-        parsed = parse_file((doc.pending_info or {}).get("file_type", doc.file_type), data)
-        config = ChunkConfig.model_validate(
-            {k: v for k, v in doc.chunk_config.items() if k != "effective_mode"}
-        )
-        drafts, effective_mode = chunk_document(parsed, config)
+        text = parse_file((doc.pending_info or {}).get("file_type", doc.file_type), data)
+        config = ChunkConfig.model_validate(doc.chunk_config)
+        drafts = chunk_text(text, config)
 
         target = doc.generation + 1
         db.execute(delete(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == target))
-        db.add_all(
-            Chunk(
-                kb_id=doc.kb_id,
-                doc_id=doc.id,
-                generation=target,
-                seq=seq,
-                content=draft.content,
-                char_count=len(draft.content),
-                meta={**draft.metadata, "tags": doc.tags},
-            )
-            for seq, draft in enumerate(drafts)
-        )
-        doc.chunk_config = {**config.model_dump(), "effective_mode": effective_mode}
+        db.add_all(build_chunks(doc, target, drafts))
+        doc.chunk_config = config.stored()
         doc.chunk_count = len(drafts)
         doc.failed_stage = None
         doc.error_message = None
         doc.status = DOC_EMBEDDING if doc.auto_confirm else DOC_PENDING_CONFIRM
         auto = doc.auto_confirm
         db.commit()
-        logger.info("文档 %s 解析完成，切片 %s 个，切分方式 %s", doc_id, len(drafts), effective_mode)
+        logger.info("文档 %s 解析完成，切片 %s 个，切分方式 %s", doc_id, len(drafts), config.mode)
     if auto:
         enqueue(embed_document, doc_id)
+
+
+def build_chunks(doc: Document, generation: int, drafts: list[Draft], start: int = 0) -> list[Chunk]:
+    """把切分结果变成切片行。父子分段时每个父段后面跟着它的子段。"""
+    rows: list[Chunk] = []
+    for seq, draft in enumerate(drafts, start=start):
+        top = Chunk(
+            id=new_id(),
+            kb_id=doc.kb_id,
+            doc_id=doc.id,
+            generation=generation,
+            kind=KIND_PARENT if draft.children else KIND_CHUNK,
+            seq=seq,
+            content=draft.content,
+            char_count=len(draft.content),
+            meta={"tags": doc.tags},
+        )
+        rows.append(top)
+        rows.extend(child_chunks(top, draft.children))
+    return rows
+
+
+def child_chunks(parent: Chunk, texts: list[str]) -> list[Chunk]:
+    return [
+        Chunk(
+            id=new_id(),
+            kb_id=parent.kb_id,
+            doc_id=parent.doc_id,
+            generation=parent.generation,
+            kind=KIND_CHILD,
+            parent_id=parent.id,
+            seq=seq,
+            content=text,
+            char_count=len(text),
+            meta=dict(parent.meta),
+        )
+        for seq, text in enumerate(texts)
+    ]
 
 
 def embed_document(doc_id: str) -> None:
@@ -122,9 +150,7 @@ def _embed_document(doc_id: str) -> None:
         # 替换文档时，新版本用新文件名作为上下文
         doc_name = (doc.pending_info or {}).get("name", doc.name)
         chunks = list(
-            db.scalars(
-                select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == target).order_by(Chunk.seq)
-            )
+            db.scalars(select(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == target).order_by(Chunk.seq))
         )
         if not chunks:
             raise EmbeddingError("没有可入库的切片，请重新切分")
@@ -148,9 +174,7 @@ def _embed_document(doc_id: str) -> None:
             for c, vector in zip(chunks, vectors, strict=True)
         ]
         new_ids = [c.id for c in chunks]
-        old_ids = list(
-            db.scalars(select(Chunk.id).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation))
-        )
+        old_ids = list(db.scalars(select(Chunk.id).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation)))
         try:
             # 重试时可能已经写入过一部分，先清掉再写，避免重复
             vector_store.delete_chunks(kb.collection_name, new_ids)
@@ -249,10 +273,7 @@ def rebuild_knowledge_base(kb_id: str) -> None:
             for start in range(0, len(rows), batch):
                 part = rows[start : start + batch]
                 vectors = embed_texts(
-                    [
-                        vector_store.embedding_text(name, c.meta.get("heading_path"), c.content)
-                        for c, name, _ in part
-                    ],
+                    [vector_store.embedding_text(name, c.meta.get("heading_path"), c.content) for c, name, _ in part],
                     spec,
                 )
                 vector_store.insert_rows(
@@ -277,9 +298,7 @@ def rebuild_knowledge_base(kb_id: str) -> None:
             logger.exception("知识库 %s 重建索引失败", kb_id)
             if chunk_ids:
                 db.execute(update(Chunk).where(Chunk.id.in_(chunk_ids)).values(sync_status=SYNC_FAILED))
-            kb.rebuild_error = (
-                str(exc)[:2000] if isinstance(exc, EmbeddingError) else f"内部错误：{type(exc).__name__}"
-            )
+            kb.rebuild_error = str(exc)[:2000] if isinstance(exc, EmbeddingError) else f"内部错误：{type(exc).__name__}"
             db.commit()
             return
         if chunk_ids:
