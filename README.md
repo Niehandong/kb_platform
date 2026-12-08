@@ -17,6 +17,18 @@ docker compose up -d      # 首次会构建镜像，需要几分钟
 
 启动后访问 `http://服务器地址:8200`。
 
+**服务划分**（设计文档第 20 章）：
+
+| 容器 | 作用 |
+|---|---|
+| `nginx` | 统一入口 8200，按路径分发；不对外转发 `/internal/` |
+| `auth` | 认证服务：登录、账号、分组、密钥、授权和权限判定；启动时执行数据库迁移 |
+| `kb` | 知识库服务：知识库、文档、检索、模型连接、系统状态。每个请求先交给认证服务鉴权，通过后才查询 |
+| `worker` | 知识库的后台任务（入库、重建索引、删除） |
+| `postgres`、`redis`、`minio`、`etcd`、`milvus` | 基础组件 |
+
+调用方只需要访问 8200，地址和拆分前相同。例如召回接口是 `POST /open/v1/retrieval/search`，请求头带 `Authorization: Bearer <密钥>`，用法见 [docs/retrieval-api.md](docs/retrieval-api.md)。
+
 **首次登录**：登录名 `admin`，初始密码在 `deploy/volumes/secrets/initial_admin_password`，登录后必须修改。改完请删除这个文件。
 
 **数据位置**：数据库、原始文件、向量数据、日志、密钥都在 `deploy/volumes/` 下。备份和迁移时整个目录一起处理。
@@ -31,13 +43,14 @@ docker compose up -d      # 首次会构建镜像，需要几分钟
 
 ```bash
 docker compose ps                    # 查看各组件状态
-docker compose logs -f api worker    # 查看接口和任务进程的输出
+docker compose logs -f auth kb worker   # 查看认证服务、知识库服务和任务进程的输出
 docker compose up -d --build         # 更新代码后重新构建并启动
 docker compose down                  # 停止，数据保留
-curl http://127.0.0.1:8200/api/v1/health   # 健康检查
+curl http://127.0.0.1:8200/api/v1/health        # 知识库服务的健康检查（含认证服务是否可用）
+curl http://127.0.0.1:8200/api/v1/auth/health   # 认证服务的健康检查
 ```
 
-运行日志在 `deploy/volumes/logs/api/app.log` 和 `deploy/volumes/logs/worker/app.log`，每天午夜归档，保留 30 天。容器自身的输出每个容器最多保留 3 个 20MB 的文件。
+运行日志在 `deploy/volumes/logs/auth/app.log`（认证服务）、`deploy/volumes/logs/api/app.log`（知识库服务）和 `deploy/volumes/logs/worker/app.log`，每天午夜归档，保留 30 天。容器自身的输出每个容器最多保留 3 个 20MB 的文件。
 
 检索记录（每次召回的汇总、检索过程和切片摘要）存在数据库里，按月分区，**默认永久保存**。平台管理员在「系统管理 → 检索记录」查看全平台的检索，可按知识库、调用者筛选；每个人在「我的检索记录」看自己发起的。需要限制时在 `deploy/.env` 里设置 `RETRIEVAL_LOG_KEEP_DAYS`（天数），每日维护会删除整个月份都已过期的分区。删除文档或知识库时可以勾选「同时清除检索记录里的摘要」，清除后检索记录只保留名次和分数。
 
@@ -85,7 +98,7 @@ docker compose up -d
 
 ### 模块
 
-平台由模块组成：认证模块（账号、分组、密钥、授权）总是启用；知识库模块在 `deploy/.env` 的 `MODULES` 里启用（默认 `MODULES=kb`）。界面的菜单、账号能力（如「创建知识库」）和密钥可限定的范围都按已启用的模块生成。模块的划分和新增方法见设计文档第 15 节。
+认证服务总是启用；业务模块在 `deploy/.env` 的 `MODULES` 里启用（默认 `MODULES=kb`）。业务服务启动时向认证服务登记自己的能力（如「创建知识库」）、资源类型和资源，界面的菜单、账号能力和密钥可限定的范围都按已启用的模块生成。以后的聊天服务同样通过认证服务登录、鉴权。模块的划分见设计文档第 15、20 章。
 
 ## 本机开发
 
@@ -113,14 +126,14 @@ npm run dev                                # http://127.0.0.1:8220
 
 | 命令 | 作用 |
 |---|---|
-| `./manage.sh start\|stop\|restart\|status [api\|worker]` | 启停进程，不写进程名表示两个都操作 |
+| `./manage.sh start\|stop\|restart\|status [auth\|api\|worker]` | 启停认证服务（8211）、知识库服务（8210）和任务进程，不写进程名表示全部操作 |
 | `./manage.sh migrate` | 执行数据库迁移 |
 | `KB_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
 
-- 首次启动接口进程时创建 `admin`，初始密码在 `backend/run/initial_admin_password`。
-- 界面的开发服务器会把 `/api` 和 `/open` 的请求转给本机 8210 端口的接口进程。
-- 接口文档：`http://127.0.0.1:8210/api/v1/docs`
-- 日志在 `backend/logs/api/app.log` 和 `backend/logs/worker/app.log`。
+- 首次启动认证服务时创建 `admin`，初始密码在 `backend/run/initial_admin_password`。
+- 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，其余 `/api`、`/open` 请求转给 8210。
+- 接口文档：知识库服务 `http://127.0.0.1:8210/api/v1/docs`，认证服务 `http://127.0.0.1:8211/api/v1/auth/docs`
+- 日志在 `backend/logs/auth/app.log`、`backend/logs/api/app.log` 和 `backend/logs/worker/app.log`。
 - 修改数据表后生成迁移：在 `backend` 目录执行 `../.venv/bin/alembic revision --autogenerate -m "说明"`。表和字段都必须写注释。
 
 注意：本机开发用的进程和一键部署的容器不要同时运行。它们连的是同一套数据库和任务队列，同时运行会互相抢任务。
