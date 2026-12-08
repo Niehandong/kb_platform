@@ -27,7 +27,7 @@ docker compose up -d      # 首次会构建镜像，需要几分钟
 | `worker` | 知识库的后台任务（入库、重建索引、删除） |
 | `postgres`、`redis`、`minio`、`etcd`、`milvus` | 基础组件 |
 
-调用方只需要访问 8200，地址和拆分前相同。例如召回接口是 `POST /open/v1/retrieval/search`，请求头带 `Authorization: Bearer <密钥>`，用法见 [docs/retrieval-api.md](docs/retrieval-api.md)。
+调用方只需要访问 8200，地址和拆分前相同。例如召回接口是 `POST /open/v1/retrieval/search`，请求头带 `Authorization: Bearer <密钥>`，请求体只有 `{"query": "问题"}`，查哪些知识库由密钥所属账号的权限决定，用法见 [docs/retrieval-api.md](docs/retrieval-api.md)。
 
 **首次登录**：登录名 `admin`，初始密码在 `deploy/volumes/secrets/initial_admin_password`，登录后必须修改。改完请删除这个文件。
 
