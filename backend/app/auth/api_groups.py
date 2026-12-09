@@ -38,9 +38,7 @@ def _out(group: UserGroup, member_count: int) -> GroupOut:
 
 
 def _member_count(db: Db, group_id: str) -> int:
-    return (
-        db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group_id)) or 0
-    )
+    return db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group_id)) or 0
 
 
 @router.get("/groups", response_model=list[GroupOut], summary="分组列表")
@@ -75,9 +73,7 @@ def update_group(group_id: str, body: GroupUpdateIn, admin: AdminAccount, db: Db
         group.description = body.description.strip()
     after = {"name": group.name, "description": group.description}
     if after != before:
-        log_operation(
-            db, admin.id, "group.update", "group", group.id, detail={"before": before, "after": after}
-        )
+        log_operation(db, admin.id, "group.update", "group", group.id, detail={"before": before, "after": after})
         db.commit()
     return _out(group, _member_count(db, group.id))
 
@@ -123,9 +119,7 @@ def add_members(group_id: str, body: MembersIn, admin: AdminAccount, db: Db) -> 
         raise AppError(400, "INVALID_PARAM", "有账号不存在", {"account_ids": missing})
     already = set(
         db.scalars(
-            select(GroupMember.account_id).where(
-                GroupMember.group_id == group.id, GroupMember.account_id.in_(wanted)
-            )
+            select(GroupMember.account_id).where(GroupMember.group_id == group.id, GroupMember.account_id.in_(wanted))
         )
     )
     added = [a for a in wanted if a not in already]

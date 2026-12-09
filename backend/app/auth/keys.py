@@ -1,4 +1,4 @@
-"""密钥的创建、列表、修改、吊销，以及调用时的范围和频率限制。
+"""密钥的创建、列表、修改、删除、复制，以及调用时的范围和频率限制。
 
 个人管理自己的密钥和管理员管理服务账号的密钥共用这里的逻辑。
 """
@@ -13,14 +13,17 @@ from sqlalchemy.orm import Session
 from app.audit.service import log_operation
 from app.auth import access
 from app.auth.models import Account, ApiKey, ApiKeyScope
-from app.auth.schemas import KeyCreateIn, KeyCreateOut, KeyOut, KeyUpdateIn, ResourceBrief
+from app.auth.schemas import KeyCreateIn, KeyCreateOut, KeyOut, KeySecretOut, KeyUpdateIn, ResourceBrief
 from app.auth.security import generate_api_key
+from app.common import crypto
 from app.common.clients import get_redis
 from app.common.errors import AppError
 
 logger = logging.getLogger(__name__)
 
 MAX_ACTIVE_KEYS = 20
+# 密钥原文加密的用途，与模型连接的密钥区分开
+_CRYPTO_PURPOSE = "api-key"
 MAX_SCOPE_ITEMS = 200
 
 Scopes = dict[str, list[str]]
@@ -35,8 +38,13 @@ def key_names(db: Session, key_ids: set[str | None]) -> dict[str, str]:
 
 
 def list_keys(db: Session, account_id: str) -> list[KeyOut]:
+    """账号的密钥，不含已删除的。"""
     keys = list(
-        db.scalars(select(ApiKey).where(ApiKey.account_id == account_id).order_by(ApiKey.created_at.desc()))
+        db.scalars(
+            select(ApiKey)
+            .where(ApiKey.account_id == account_id, ApiKey.revoked_at.is_(None))
+            .order_by(ApiKey.created_at.desc())
+        )
     )
     return keys_out(db, keys)
 
@@ -73,7 +81,10 @@ def keys_out(db: Session, keys: list[ApiKey]) -> list[KeyOut]:
     scopes = stored_scopes(db, [k.id for k in keys if k.scope_restricted])
     return [
         KeyOut.model_validate(k).model_copy(
-            update={"scopes": _named(db, scopes[k.id]) if k.scope_restricted else None}
+            update={
+                "scopes": _named(db, scopes[k.id]) if k.scope_restricted else None,
+                "copyable": k.key_encrypted is not None,
+            }
         )
         for k in keys
     ]
@@ -127,12 +138,10 @@ def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreat
     _check_expiry(body.expires_at)
     scopes = _check_scope(db, owner, body.scopes) if body.scopes is not None else None
     active = db.scalar(
-        select(func.count())
-        .select_from(ApiKey)
-        .where(ApiKey.account_id == owner.id, ApiKey.revoked_at.is_(None))
+        select(func.count()).select_from(ApiKey).where(ApiKey.account_id == owner.id, ApiKey.revoked_at.is_(None))
     )
     if (active or 0) >= MAX_ACTIVE_KEYS:
-        raise AppError(400, "TOO_MANY_KEYS", f"每个账号最多保留 {MAX_ACTIVE_KEYS} 把未吊销的密钥")
+        raise AppError(400, "TOO_MANY_KEYS", f"每个账号最多保留 {MAX_ACTIVE_KEYS} 把密钥，请先删除不用的")
 
     plain, prefix, key_hash = generate_api_key()
     key = ApiKey(
@@ -140,6 +149,7 @@ def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreat
         name=body.name.strip(),
         key_prefix=prefix,
         key_hash=key_hash,
+        key_encrypted=crypto.encrypt(plain, _CRYPTO_PURPOSE),
         expires_at=body.expires_at,
         rate_limit_per_minute=body.rate_limit_per_minute,
         created_by=operator.id,
@@ -165,11 +175,7 @@ def create_key(db: Session, *, owner: Account, operator: Account, body: KeyCreat
 
 
 def update_key(db: Session, *, owner: Account, key_id: str, operator: Account, body: KeyUpdateIn) -> KeyOut:
-    key = db.get(ApiKey, key_id)
-    if key is None or key.account_id != owner.id:
-        raise AppError(404, "NOT_FOUND", "密钥不存在")
-    if key.revoked_at is not None:
-        raise AppError(409, "INVALID_STATUS", "密钥已吊销，不能修改")
+    key = _live_key(db, owner.id, key_id)
     fields = body.model_fields_set
     changes: dict[str, object] = {}
     if "name" in fields and body.name is not None:
@@ -187,22 +193,39 @@ def update_key(db: Session, *, owner: Account, key_id: str, operator: Account, b
         _set_scope(db, key, scopes)
         changes["scope"] = _scope_summary(scopes)
     if changes:
-        log_operation(
-            db, operator.id, "key.update", "api_key", key.id, detail={"owner": owner.username, **changes}
-        )
+        log_operation(db, operator.id, "key.update", "api_key", key.id, detail={"owner": owner.username, **changes})
         db.commit()
     return keys_out(db, [key])[0]
 
 
-def revoke_key(db: Session, *, owner_id: str, key_id: str, operator: Account) -> KeyOut:
+def _live_key(db: Session, owner_id: str, key_id: str) -> ApiKey:
     key = db.get(ApiKey, key_id)
-    if key is None or key.account_id != owner_id:
+    if key is None or key.account_id != owner_id or key.revoked_at is not None:
         raise AppError(404, "NOT_FOUND", "密钥不存在")
-    if key.revoked_at is None:
-        key.revoked_at = datetime.now(UTC)
-        log_operation(db, operator.id, "key.revoke", "api_key", key.id, detail={"name": key.name})
-        db.commit()
-    return keys_out(db, [key])[0]
+    return key
+
+
+def delete_key(db: Session, *, owner_id: str, key_id: str, operator: Account) -> dict:
+    """逻辑删除：记下删除时间，立即不能调用，列表里不再显示（设计文档第 23 章）。"""
+    key = _live_key(db, owner_id, key_id)
+    key.revoked_at = datetime.now(UTC)
+    log_operation(db, operator.id, "key.delete", "api_key", key.id, detail={"name": key.name})
+    db.commit()
+    return {"deleted": 1}
+
+
+def reveal_key(db: Session, *, owner_id: str, key_id: str, operator: Account) -> KeySecretOut:
+    """取回完整密钥用于复制。每次都记操作日志。"""
+    key = _live_key(db, owner_id, key_id)
+    if key.key_encrypted is None:
+        raise AppError(409, "KEY_NOT_COPYABLE", "这把密钥创建较早，无法复制；需要时请删除后重新创建")
+    try:
+        plain = crypto.decrypt(key.key_encrypted, _CRYPTO_PURPOSE)
+    except crypto.InvalidToken as exc:
+        raise AppError(409, "KEY_NOT_COPYABLE", "密钥无法解密，可能是平台密钥被更换过；请删除后重新创建") from exc
+    log_operation(db, operator.id, "key.reveal", "api_key", key.id, detail={"name": key.name})
+    db.commit()
+    return KeySecretOut(key=plain)
 
 
 # ---------- 调用时 ----------

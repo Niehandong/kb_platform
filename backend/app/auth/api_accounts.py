@@ -37,6 +37,7 @@ from app.auth.schemas import (
     KeyCreateIn,
     KeyCreateOut,
     KeyOut,
+    KeySecretOut,
     KeyUpdateIn,
     ResetPasswordOut,
 )
@@ -81,9 +82,7 @@ def list_accounts(
     if status:
         query = query.where(Account.status == status)
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    items = db.scalars(
-        query.order_by(Account.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
-    )
+    items = db.scalars(query.order_by(Account.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
     return AccountPage(total=total, items=[account_out(db, a) for a in items])
 
 
@@ -207,9 +206,7 @@ async def import_accounts(admin: AdminAccount, db: Db, file: Annotated[UploadFil
             db.add(GroupMember(group_id=groups[name], account_id=account.id))
         existing.add(username)
         created.append(
-            ImportedAccount(
-                row=row_number, username=username, display_name=display_name, initial_password=password
-            )
+            ImportedAccount(row=row_number, username=username, display_name=display_name, initial_password=password)
         )
 
     log_operation(
@@ -224,9 +221,7 @@ async def import_accounts(admin: AdminAccount, db: Db, file: Annotated[UploadFil
     return ImportOut(created=created, failed=failed)
 
 
-@router.patch(
-    "/accounts/{account_id}", response_model=AccountOut, summary="修改账号：名称、管理员、能力、启用停用"
-)
+@router.patch("/accounts/{account_id}", response_model=AccountOut, summary="修改账号：名称、管理员、能力、启用停用")
 def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, db: Db) -> AccountOut:
     account = _get_account(db, account_id)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
@@ -270,9 +265,7 @@ def reset_password(account_id: str, admin: AdminAccount, db: Db) -> ResetPasswor
     account.password_hash = hash_password(password)
     account.must_change_password = True
     account.token_valid_after = next_cutoff(account.token_valid_after)
-    log_operation(
-        db, admin.id, "account.reset_password", "account", account.id, detail={"username": account.username}
-    )
+    log_operation(db, admin.id, "account.reset_password", "account", account.id, detail={"username": account.username})
     db.commit()
     return ResetPasswordOut(new_password=password)
 
@@ -282,9 +275,7 @@ def list_account_keys(account_id: str, _: AdminAccount, db: Db) -> list:
     return keys.list_keys(db, _get_account(db, account_id).id)
 
 
-@router.post(
-    "/accounts/{account_id}/keys", response_model=KeyCreateOut, summary="为服务账号创建密钥，明文只返回这一次"
-)
+@router.post("/accounts/{account_id}/keys", response_model=KeyCreateOut, summary="为服务账号创建密钥，明文只返回这一次")
 def create_account_key(account_id: str, body: KeyCreateIn, admin: AdminAccount, db: Db) -> KeyCreateOut:
     account = _get_account(db, account_id)
     if account.account_type != ACCOUNT_SERVICE:
@@ -301,9 +292,22 @@ def update_account_key(account_id: str, key_id: str, body: KeyUpdateIn, admin: A
     return keys.update_key(db, owner=account, key_id=key_id, operator=admin, body=body)
 
 
-@router.delete("/accounts/{account_id}/keys/{key_id}", response_model=KeyOut, summary="吊销某个账号的密钥")
-def revoke_account_key(account_id: str, key_id: str, admin: AdminAccount, db: Db):
-    return keys.revoke_key(db, owner_id=_get_account(db, account_id).id, key_id=key_id, operator=admin)
+@router.delete("/accounts/{account_id}/keys/{key_id}", summary="删除某个账号的密钥：立即不能调用，列表里不再显示")
+def delete_account_key(account_id: str, key_id: str, admin: AdminAccount, db: Db) -> dict:
+    return keys.delete_key(db, owner_id=_get_account(db, account_id).id, key_id=key_id, operator=admin)
+
+
+@router.get(
+    "/accounts/{account_id}/keys/{key_id}/secret",
+    response_model=KeySecretOut,
+    summary="取回服务账号的完整密钥用于复制，记操作日志",
+)
+def reveal_account_key(account_id: str, key_id: str, admin: AdminAccount, db: Db) -> KeySecretOut:
+    account = _get_account(db, account_id)
+    if account.account_type != ACCOUNT_SERVICE:
+        # 个人账号的密钥代表本人，只有本人能取
+        raise AppError(400, "INVALID_PARAM", "个人账号的密钥只有本人能复制")
+    return keys.reveal_key(db, owner_id=account.id, key_id=key_id, operator=admin)
 
 
 @router.get(
@@ -317,9 +321,7 @@ def directory(_: CurrentAccount, db: Db, keyword: str = "") -> DirectoryOut:
     group_query = select(UserGroup)
     if keyword.strip():
         pattern = _like(keyword.strip())
-        account_query = account_query.where(
-            or_(Account.username.ilike(pattern), Account.display_name.ilike(pattern))
-        )
+        account_query = account_query.where(or_(Account.username.ilike(pattern), Account.display_name.ilike(pattern)))
         group_query = group_query.where(UserGroup.name.ilike(pattern))
     accounts = db.scalars(account_query.order_by(Account.username).limit(20))
     groups = db.scalars(group_query.order_by(UserGroup.name).limit(20))

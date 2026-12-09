@@ -78,9 +78,7 @@ class KeyCaller:
             return None
         return set(self.scopes.get(resource_type, []))
 
-    def levels(
-        self, db: Session, resource_type: str, resource_ids: Iterable[str] | None = None
-    ) -> dict[str, str]:
+    def levels(self, db: Session, resource_type: str, resource_ids: Iterable[str] | None = None) -> dict[str, str]:
         """这把密钥在这类资源上的有效档位。"""
         allowed = self.allowed(resource_type)
         if allowed is not None:
@@ -91,7 +89,7 @@ class KeyCaller:
 
 
 def key_caller(cred: Credentials, db: Db) -> KeyCaller:
-    """用密钥调用的一方。密钥不存在、过期、吊销，或所属账号停用时一律返回同样的错误。"""
+    """用密钥调用的一方。密钥不存在、过期、已删除，或所属账号停用时一律返回同样的错误。"""
     invalid = AppError(401, "INVALID_KEY", "密钥无效")
     if cred is None or not cred.credentials.startswith(API_KEY_PREFIX):
         raise invalid

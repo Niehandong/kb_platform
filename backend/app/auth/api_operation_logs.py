@@ -51,10 +51,7 @@ def account_names(db: Session, account_ids: set[str | None]) -> dict[str, str]:
     ids = [a for a in account_ids if a]
     if not ids:
         return {}
-    return {
-        a.id: f"{a.display_name}（{a.username}）"
-        for a in db.scalars(select(Account).where(Account.id.in_(ids)))
-    }
+    return {a.id: f"{a.display_name}（{a.username}）" for a in db.scalars(select(Account).where(Account.id.in_(ids)))}
 
 
 @router.get("/logs/operations", response_model=OperationLogPage, summary="操作日志")
@@ -96,9 +93,7 @@ def list_operations(
             id=log.id,
             created_at=log.created_at,
             account_id=log.account_id,
-            account_name=names.get(
-                log.account_id or "", "系统" if log.account_id is None else "（已不存在）"
-            ),
+            account_name=names.get(log.account_id or "", "系统" if log.account_id is None else "（已不存在）"),
             action=log.action,
             kb_id=log.kb_id,
             target_type=log.target_type,

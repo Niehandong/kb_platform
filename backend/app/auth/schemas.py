@@ -139,14 +139,19 @@ class KeyOut(BaseModel):
     id: str
     name: str
     key_prefix: str
+    copyable: bool = Field(default=False, description="能否取回完整密钥复制；2026-12-09 之前创建的密钥不能")
     expires_at: datetime | None
-    revoked_at: datetime | None
+    revoked_at: datetime | None = Field(description="删除时间；列表只返回未删除的密钥，这里总是空")
     last_used_at: datetime | None
     scopes: dict[str, list[ResourceBrief]] | None = Field(
         default=None, description="限定的资源，按资源类型分组；为空表示不限定，等同所属账号的全部权限"
     )
     rate_limit_per_minute: int | None = None
     created_at: datetime
+
+
+class KeySecretOut(BaseModel):
+    key: str = Field(description="完整密钥")
 
 
 class KeyCreateOut(BaseModel):

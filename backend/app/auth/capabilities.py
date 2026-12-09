@@ -62,6 +62,4 @@ def set_capabilities(db: Session, account: Account, values: dict[str, bool]) -> 
 
 def account_out(db: Session, account: Account) -> AccountOut:
     """账号的完整信息，带上能力。"""
-    return AccountOut.model_validate(account).model_copy(
-        update={"capabilities": capabilities_of(db, account)}
-    )
+    return AccountOut.model_validate(account).model_copy(update={"capabilities": capabilities_of(db, account)})

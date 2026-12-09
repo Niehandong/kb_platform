@@ -17,6 +17,7 @@ from app.auth.schemas import (
     KeyCreateIn,
     KeyCreateOut,
     KeyOut,
+    KeySecretOut,
     KeyUpdateIn,
     LoginIn,
     LoginOut,
@@ -72,9 +73,7 @@ def _clear_failures(username: str) -> None:
 def login(body: LoginIn, db: Db) -> LoginOut:
     username = body.username.strip()
     if _failure_count(username) >= MAX_LOGIN_FAILURES:
-        raise AppError(
-            429, "LOGIN_LOCKED", f"连续输错 {MAX_LOGIN_FAILURES} 次，请 {LOCK_SECONDS // 60} 分钟后再试"
-        )
+        raise AppError(429, "LOGIN_LOCKED", f"连续输错 {MAX_LOGIN_FAILURES} 次，请 {LOCK_SECONDS // 60} 分钟后再试")
 
     account = db.scalar(select(Account).where(Account.username == username))
     can_login = account is not None and account.account_type == ACCOUNT_PERSON
@@ -127,13 +126,16 @@ def create_my_key(body: KeyCreateIn, account: CurrentAccount, db: Db) -> KeyCrea
     return keys.create_key(db, owner=account, operator=account, body=body)
 
 
-@router.patch(
-    "/me/keys/{key_id}", response_model=KeyOut, summary="修改我的密钥：名称、过期时间、限定范围、调用频率"
-)
+@router.patch("/me/keys/{key_id}", response_model=KeyOut, summary="修改我的密钥：名称、过期时间、限定范围、调用频率")
 def update_my_key(key_id: str, body: KeyUpdateIn, account: CurrentAccount, db: Db):
     return keys.update_key(db, owner=account, key_id=key_id, operator=account, body=body)
 
 
-@router.delete("/me/keys/{key_id}", response_model=KeyOut, summary="吊销我的密钥")
-def revoke_my_key(key_id: str, account: CurrentAccount, db: Db):
-    return keys.revoke_key(db, owner_id=account.id, key_id=key_id, operator=account)
+@router.delete("/me/keys/{key_id}", summary="删除我的密钥：立即不能调用，列表里不再显示")
+def delete_my_key(key_id: str, account: CurrentAccount, db: Db) -> dict:
+    return keys.delete_key(db, owner_id=account.id, key_id=key_id, operator=account)
+
+
+@router.get("/me/keys/{key_id}/secret", response_model=KeySecretOut, summary="取回我的完整密钥用于复制，记操作日志")
+def reveal_my_key(key_id: str, account: CurrentAccount, db: Db) -> KeySecretOut:
+    return keys.reveal_key(db, owner_id=account.id, key_id=key_id, operator=account)

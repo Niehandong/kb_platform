@@ -33,27 +33,17 @@ class Account(Base, TimestampMixin):
     __table_args__ = {"comment": "账号：个人账号可登录管理界面，服务账号只有密钥、供应用调用"}
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
-    username: Mapped[str] = mapped_column(
-        String(64), unique=True, comment="登录名，建议使用工号；服务账号为应用标识"
-    )
+    username: Mapped[str] = mapped_column(String(64), unique=True, comment="登录名，建议使用工号；服务账号为应用标识")
     display_name: Mapped[str] = mapped_column(String(64), comment="显示名称")
-    account_type: Mapped[str] = mapped_column(
-        String(16), comment="账号类型：person 个人账号，service 服务账号"
-    )
+    account_type: Mapped[str] = mapped_column(String(16), comment="账号类型：person 个人账号，service 服务账号")
     password_hash: Mapped[str | None] = mapped_column(String(255), comment="密码哈希；服务账号为空")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否平台管理员")
-    status: Mapped[str] = mapped_column(
-        String(16), default=STATUS_ACTIVE, comment="状态：active 正常，disabled 停用"
-    )
-    must_change_password: Mapped[bool] = mapped_column(
-        Boolean, default=False, comment="下次登录是否必须修改密码"
-    )
+    status: Mapped[str] = mapped_column(String(16), default=STATUS_ACTIVE, comment="状态：active 正常，disabled 停用")
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, comment="下次登录是否必须修改密码")
     token_valid_after: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment="此时间之前签发的登录凭证一律失效；修改或重置密码时更新"
     )
-    last_login_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), comment="最近一次登录时间"
-    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="最近一次登录时间")
 
 
 class ApiKey(Base, TimestampMixin):
@@ -63,17 +53,15 @@ class ApiKey(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
     account_id: Mapped[str] = mapped_column(ForeignKey("account.id"), index=True, comment="所属账号")
     name: Mapped[str] = mapped_column(String(64), comment="密钥名称，由创建者填写，用于区分用途")
-    key_prefix: Mapped[str] = mapped_column(
-        String(12), comment="密钥前 12 位，用于在界面上辨认，不能用于鉴权"
+    key_prefix: Mapped[str] = mapped_column(String(12), comment="密钥前 12 位，用于在界面上辨认，不能用于鉴权")
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, comment="完整密钥的 SHA-256，鉴权时比对")
+    key_encrypted: Mapped[str | None] = mapped_column(
+        Text,
+        comment="完整密钥用平台密钥加密后的密文，用于在列表里复制；2026-12-09 之前创建的密钥为空，不能复制",
     )
-    key_hash: Mapped[str] = mapped_column(
-        String(64), unique=True, comment="完整密钥的 SHA-256，鉴权时比对；不保存明文"
-    )
-    expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), comment="过期时间，空表示不过期"
-    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), comment="过期时间，空表示不过期")
     revoked_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), comment="吊销时间，非空表示已吊销"
+        DateTime(timezone=True), comment="删除时间（逻辑删除）：非空表示已删除，不能再调用，也不在列表里显示"
     )
     last_used_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment="最近一次使用时间，精确到分钟级"
@@ -84,9 +72,7 @@ class ApiKey(Base, TimestampMixin):
         server_default="false",
         comment="是否限定了范围：false 表示等同所属账号的全部权限；true 表示只能访问 api_key_scope 中列出的资源",
     )
-    rate_limit_per_minute: Mapped[int | None] = mapped_column(
-        Integer, comment="每分钟最多调用次数，空表示不限"
-    )
+    rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer, comment="每分钟最多调用次数，空表示不限")
     created_by: Mapped[str] = mapped_column(String(32), comment="创建者账号")
 
 
@@ -97,9 +83,7 @@ class ApiKeyScope(Base):
         {"comment": "密钥限定的资源：限定了范围的密钥只能访问这里列出的资源（还要所属账号本身有权限）"},
     )
 
-    key_id: Mapped[str] = mapped_column(
-        ForeignKey("api_key.id", ondelete="CASCADE"), primary_key=True, comment="密钥"
-    )
+    key_id: Mapped[str] = mapped_column(ForeignKey("api_key.id", ondelete="CASCADE"), primary_key=True, comment="密钥")
     resource_type: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源类型，如 kb 知识库")
     resource_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源编号")
 
@@ -111,9 +95,7 @@ class AccountCapability(Base):
     account_id: Mapped[str] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE"), primary_key=True, comment="账号"
     )
-    capability: Mapped[str] = mapped_column(
-        String(64), primary_key=True, comment="能力代码，如 kb.create 创建知识库"
-    )
+    capability: Mapped[str] = mapped_column(String(64), primary_key=True, comment="能力代码，如 kb.create 创建知识库")
     allowed: Mapped[bool] = mapped_column(Boolean, comment="是否允许")
 
 

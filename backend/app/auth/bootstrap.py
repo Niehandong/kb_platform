@@ -31,9 +31,7 @@ def ensure_initial_admin() -> None:
         )
         db.add(account)
         db.flush()
-        log_operation(
-            db, None, "account.create", "account", account.id, detail={"username": account.username}
-        )
+        log_operation(db, None, "account.create", "account", account.id, detail={"username": account.username})
         db.commit()
 
     path = Path(get_settings().SECRET_KEY_FILE).parent / "initial_admin_password"

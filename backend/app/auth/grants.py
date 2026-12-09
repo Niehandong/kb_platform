@@ -93,9 +93,7 @@ def _ensure_manager_remains(db: Session, grant: ResourceGrant) -> None:
         )
     )
     if not others:
-        raise AppError(
-            400, "LAST_MANAGER", "这是最后一个「管理」授权，不能取消或降级；请先把管理权限授给其他人"
-        )
+        raise AppError(400, "LAST_MANAGER", "这是最后一个「管理」授权，不能取消或降级；请先把管理权限授给其他人")
 
 
 def put_grant(
@@ -152,7 +150,5 @@ def remove_grant(db: Session, grant: ResourceGrant) -> None:
 def forget_subject(db: Session, subject_type: str, subject_id: str) -> int:
     """分组被删除时调用：清掉授给它的所有授权，返回清掉的条数。不提交。"""
     return db.execute(
-        delete(ResourceGrant).where(
-            ResourceGrant.subject_type == subject_type, ResourceGrant.subject_id == subject_id
-        )
+        delete(ResourceGrant).where(ResourceGrant.subject_type == subject_type, ResourceGrant.subject_id == subject_id)
     ).rowcount
