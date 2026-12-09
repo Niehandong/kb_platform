@@ -131,18 +131,14 @@ def chunk_text(text: str, config: ChunkConfig) -> list[Draft]:
 
 
 def split_text(text: str, separator: str, max_length: int, overlap: int = 0) -> list[str]:
-    """按分隔符切开，一段一片；超长的段在句子边界细切。
+    """按分隔符切开，一段一片；超长的段再细切。分隔符本身不留在切片里（与 Dify 相同）。
 
-    分隔符不是纯空白时（如「## query」）保留在它后面那一片的开头；纯空白的分隔符不保留。
+    如问答文件以「## query：」分隔，切片从问题正文开始。
     """
-    separator = real_separator(separator)
-    parts = text.split(separator)
-    keep = separator if separator.strip() else ""
-    pieces = [parts[0]] + [keep + p for p in parts[1:]]
     result: list[str] = []
-    for piece in pieces:
+    for piece in text.split(real_separator(separator)):
         piece = piece.strip()
-        if not piece or piece == keep.strip():
+        if not piece:
             continue
         for p in split_long(piece, max_length, overlap):
             if _HAS_CONTENT.search(p):

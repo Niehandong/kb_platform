@@ -19,7 +19,7 @@ import {
   Tag,
 } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   canEdit,
   canManage,
@@ -66,7 +66,11 @@ function chunkLabel(chunk: Chunk, parent?: Chunk): string {
 export default function DocDetail() {
   const { docId = "" } = useParams();
   const { message, modal } = App.useApp();
-  const [hitChunk, setHitChunk] = useState<Chunk | null>(null);
+  const [hitChunk, setHitChunk] = useState<{ chunk: Chunk; parent?: Chunk } | null>(null);
+  // 页头标签：切片 / 检索命中（只有管理者能看检索命中）
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "hits" ? "hits" : "chunks";
+  const showTab = (key: string) => setParams(key === "hits" ? { tab: "hits" } : {}, { replace: true });
   const [doc, setDoc] = useState<Doc | null>(null);
   const [kb, setKb] = useState<Kb | null>(null);
   const [error, setError] = useState("");
@@ -298,8 +302,8 @@ export default function DocDetail() {
           type="link"
           size="small"
           onClick={() => {
-            setHitChunk(chunk);
-            document.getElementById("retrieval-hits")?.scrollIntoView({ behavior: "smooth" });
+            setHitChunk({ chunk, parent });
+            showTab("hits");
           }}
         >
           检索命中
@@ -378,6 +382,18 @@ export default function DocDetail() {
       ]}
       title={doc.name}
       tags={<StatusTag doc={doc} />}
+      tabs={
+        manageable
+          ? {
+              activeKey: tab,
+              onChange: showTab,
+              items: [
+                { key: "chunks", label: `切片${doc.chunk_count ? ` ${doc.chunk_count}` : ""}` },
+                { key: "hits", label: "检索命中" },
+              ],
+            }
+          : undefined
+      }
       description={
         <Descriptions
           size="small"
@@ -483,103 +499,107 @@ export default function DocDetail() {
         />
       )}
 
-      <Card
-        title="切片"
-        extra={
-          <Space size={12}>
-            {doc.replacing && doc.status !== "parsing" && (
-              <Segmented<View>
-                value={shown}
-                onChange={(v) => {
-                  setView(v);
-                  setPage(1);
-                }}
-                options={[
-                  { value: "pending", label: "新版本（未入库）" },
-                  { value: "active", label: "已入库的版本" },
-                ]}
-              />
-            )}
-            {parentChild && (
-              <Button size="small" onClick={() => setAllOpen((v) => !v)}>
-                {allOpen ? "全部收起" : "全部展开子段"}
-              </Button>
-            )}
-            <span className="muted num">
-              {chunks ? `共 ${chunks.total} ${unit}` + (parentChild ? `，子段 ${chunks.child_total} 个` : "") : ""}
-            </span>
-          </Space>
-        }
-      >
-        {doc.status === "parsing" ? (
-          <Spin tip="正在解析和切分…" style={{ margin: 48 }}>
-            <div style={{ height: 80 }} />
-          </Spin>
-        ) : !chunks ? (
-          <div className="center-spin">
-            <Spin />
-          </div>
-        ) : (
-          <>
-            <div className="chunk-list">
-              {chunks.items.map((chunk) => (
-                <div key={chunk.id} className={`chunk${chunk.enabled ? "" : " is-disabled"}`}>
-                  <span className="chunk-seq">{chunk.seq + 1}</span>
-                  <div className="chunk-body">
-                    {chunkMeta(chunk)}
-                    <pre className="chunk-text">{chunk.content}</pre>
-                    {chunk.kind === "parent" && childList(chunk)}
-                  </div>
-                  {chunksEditable && (
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<PlusOutlined />}
-                      className="muted"
-                      style={{ marginTop: 6 }}
-                      onClick={() => {
-                        setEditing({ position: chunk.seq + 1 });
-                        editForm.setFieldsValue({ content: "" });
-                      }}
-                    >
-                      在这一{unit}后面添加
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-            {chunks.total === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个版本没有切片" />}
-            {chunks.total > PAGE_SIZE && (
-              <Pagination
-                style={{ marginTop: 8, textAlign: "right" }}
-                current={page}
-                total={chunks.total}
-                pageSize={PAGE_SIZE}
-                showSizeChanger={false}
-                onChange={setPage}
-              />
-            )}
-          </>
-        )}
-      </Card>
-
-      {manageable && (
+      {tab === "chunks" && (
         <Card
-          id="retrieval-hits"
-          title="检索命中情况"
-          style={{ marginTop: 16 }}
+          title={
+            <span className="muted num" style={{ fontWeight: "normal" }}>
+              {chunks ? `共 ${chunks.total} ${unit}` + (parentChild ? `，子段 ${chunks.child_total} 个` : "") : "切片"}
+            </span>
+          }
           extra={
-            hitChunk && (
-              <Tag closable bordered={false} color="blue" onClose={() => setHitChunk(null)}>
-                只看{hitChunk.kind === "child" ? "这个子段" : chunkLabel(hitChunk)}
-              </Tag>
-            )
+            <Space size={12}>
+              {doc.replacing && doc.status !== "parsing" && (
+                <Segmented<View>
+                  value={shown}
+                  onChange={(v) => {
+                    setView(v);
+                    setPage(1);
+                  }}
+                  options={[
+                    { value: "pending", label: "新版本（未入库）" },
+                    { value: "active", label: "已入库的版本" },
+                  ]}
+                />
+              )}
+              {parentChild && (
+                <Button size="small" onClick={() => setAllOpen((v) => !v)}>
+                  {allOpen ? "全部收起" : "全部展开子段"}
+                </Button>
+              )}
+            </Space>
           }
         >
-          <p className="muted" style={{ marginTop: 0 }}>
-            涉及这份文档的检索。「进了候选但没返回」说明它被召回了，但在粗排或精排后排到了返回条数之外。
-          </p>
-          <RetrievalLogTable key={hitChunk?.id ?? "doc"} docId={hitChunk ? undefined : doc.id} chunkId={hitChunk?.id} />
+          {doc.status === "parsing" ? (
+            <Spin tip="正在解析和切分…" style={{ margin: 48 }}>
+              <div style={{ height: 80 }} />
+            </Spin>
+          ) : !chunks ? (
+            <div className="center-spin">
+              <Spin />
+            </div>
+          ) : (
+            <>
+              <div className="chunk-list">
+                {chunks.items.map((chunk) => (
+                  <div key={chunk.id} className={`chunk${chunk.enabled ? "" : " is-disabled"}`}>
+                    <span className="chunk-seq">{chunk.seq + 1}</span>
+                    <div className="chunk-body">
+                      {chunkMeta(chunk)}
+                      <pre className="chunk-text">{chunk.content}</pre>
+                      {chunk.kind === "parent" && childList(chunk)}
+                    </div>
+                    {chunksEditable && (
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<PlusOutlined />}
+                        className="muted"
+                        style={{ marginTop: 6 }}
+                        onClick={() => {
+                          setEditing({ position: chunk.seq + 1 });
+                          editForm.setFieldsValue({ content: "" });
+                        }}
+                      >
+                        在这一{unit}后面添加
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {chunks.total === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个版本没有切片" />}
+              {chunks.total > PAGE_SIZE && (
+                <Pagination
+                  style={{ marginTop: 8, textAlign: "right" }}
+                  current={page}
+                  total={chunks.total}
+                  pageSize={PAGE_SIZE}
+                  showSizeChanger={false}
+                  onChange={setPage}
+                />
+              )}
+            </>
+          )}
+        </Card>
+      )}
+
+      {manageable && tab === "hits" && (
+        <Card
+          title={
+            hitChunk ? (
+              <Tag closable bordered={false} color="blue" onClose={() => setHitChunk(null)}>
+                只看{chunkLabel(hitChunk.chunk, hitChunk.parent)}
+              </Tag>
+            ) : (
+              <span style={{ fontWeight: "normal" }}>这份文档被检索命中的记录</span>
+            )
+          }
+          extra={<span className="muted">「进了候选但没返回」：被召回了，但排在返回条数之外</span>}
+        >
+          <RetrievalLogTable
+            key={hitChunk?.chunk.id ?? "doc"}
+            docId={hitChunk ? undefined : doc.id}
+            chunkId={hitChunk?.chunk.id}
+          />
         </Card>
       )}
 

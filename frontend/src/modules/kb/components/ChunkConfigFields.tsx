@@ -56,7 +56,7 @@ export default function ChunkConfigFields({
         extra={
           parentChild
             ? "按它切出父段。换行写成 \\n，空行写成 \\n\\n。"
-            : "按它切开，一段一片，不合并。换行写成 \\n，空行写成 \\n\\n；问答文件可以写 ## query，它会留在每片的开头。"
+            : "按它切开，一段一片，不合并；分隔符本身不留在切片里。换行写成 \\n，空行写成 \\n\\n；问答文件可以写 ## query："
         }
         rules={[{ required: true, message: "请填写分隔符" }]}
       >

@@ -135,7 +135,14 @@ export function RetrievalLogTable({ kbId, mine, all, docId, chunkId }: Props) {
         loading={loading}
         dataSource={data.items}
         pagination={pagination}
-        scroll={{ x: kbId ? 1100 : 1280 }}
+        scroll={{ x: kbId || reverse ? 1100 : 1280 }}
+        locale={{
+          emptyText: chunkId
+            ? "这个切片还没有被检索到过"
+            : docId
+              ? "这份文档还没有被检索到过"
+              : "没有符合条件的检索记录",
+        }}
         onRow={(x) => ({
           onClick: () => navigate(retrievalLink(x.id, all ? { from: "all" } : kbId ? { from: "kb", kbId } : undefined)),
           style: { cursor: "pointer" },
@@ -151,7 +158,8 @@ export function RetrievalLogTable({ kbId, mine, all, docId, chunkId }: Props) {
                   render: (_: unknown, x: RetrievalLog) => x.account_name,
                 },
               ]),
-          ...(kbId
+          // 看一个知识库、一份文档或一个切片时，知识库都是确定的，不再单列
+          ...(kbId || reverse
             ? []
             : [
                 {
