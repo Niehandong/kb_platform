@@ -1,5 +1,5 @@
-// 密钥的列表、创建、修改、吊销。basePath 是 /me/keys 或 /accounts/<id>/keys。
-import { PlusOutlined } from "@ant-design/icons";
+// 密钥的列表、创建、修改、删除、复制。basePath 是 /me/keys 或 /accounts/<id>/keys。
+import { CopyOutlined, PlusOutlined } from "@ant-design/icons";
 import {
   App,
   Button,
@@ -14,12 +14,14 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import dayjs, { Dayjs } from "dayjs";
 import { useCallback, useEffect, useState } from "react";
 import { ApiKey, errorText, http } from "../../../api";
 import { useAuth } from "../../../auth";
+import { copyText } from "../../../platform/copyText";
 import { scopeOptionLoaders } from "../../scopes";
 
 interface KeyForm {
@@ -34,7 +36,7 @@ interface KeyForm {
 interface Props {
   basePath: string;
   canCreate?: boolean;
-  /** 能否修改范围和频率；个人账号的密钥只能由本人修改 */
+  /** 能否修改范围和频率、复制完整密钥；个人账号的密钥只能由本人修改和复制 */
   canEdit?: boolean;
   /** 说明文字里对密钥所属账号的称呼 */
   ownerHint?: string;
@@ -130,18 +132,31 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
     }
   };
 
-  const revoke = async (key: ApiKey) => {
+  const remove = async (key: ApiKey) => {
     try {
       await http.delete(`${basePath}/${key.id}`);
-      message.success("密钥已吊销");
+      message.success("密钥已删除");
       await load();
     } catch (e) {
       message.error(errorText(e));
     }
   };
 
+  const [copying, setCopying] = useState<string | null>(null);
+  const copy = async (key: ApiKey) => {
+    setCopying(key.id);
+    try {
+      const { data } = await http.get<{ key: string }>(`${basePath}/${key.id}/secret`);
+      await copyText(data.key);
+      message.success(`已复制「${key.name}」的完整密钥`);
+    } catch (e) {
+      message.error(e instanceof Error && !("response" in e) ? e.message : errorText(e));
+    } finally {
+      setCopying(null);
+    }
+  };
+
   const state = (key: ApiKey) => {
-    if (key.revoked_at) return <Tag>已吊销</Tag>;
     if (key.expires_at && dayjs(key.expires_at).isBefore(dayjs())) return <Tag color="orange">已过期</Tag>;
     return <Tag color="green">有效</Tag>;
   };
@@ -164,7 +179,28 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
         locale={{ emptyText: "还没有密钥" }}
         columns={[
           { title: "名称", dataIndex: "name" },
-          { title: "密钥开头", render: (_, k) => <code>{k.key_prefix}…</code> },
+          {
+            title: "密钥",
+            width: 200,
+            render: (_, k) => (
+              <Space size={4}>
+                <code>{k.key_prefix}…</code>
+                {canEdit && (
+                  <Tooltip title={k.copyable ? "复制完整密钥" : "这把密钥创建较早，无法复制；需要时请删除后重新创建"}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      aria-label={`复制「${k.name}」的完整密钥`}
+                      disabled={!k.copyable}
+                      loading={copying === k.id}
+                      onClick={() => copy(k)}
+                    />
+                  </Tooltip>
+                )}
+              </Space>
+            ),
+          },
           { title: "状态", width: 90, render: (_, k) => state(k) },
           {
             title: "可访问范围",
@@ -201,27 +237,26 @@ export default function KeyManager({ basePath, canCreate = true, canEdit = canCr
           {
             title: "操作",
             width: 120,
-            render: (_, k) =>
-              !k.revoked_at && (
-                <Space size={0}>
-                  {canEdit && (
-                    <Button type="link" size="small" onClick={() => open(k)}>
-                      修改
-                    </Button>
-                  )}
-                  <Popconfirm
-                    title="吊销这把密钥？"
-                    description="使用它的程序会立刻无法调用，且不能恢复。"
-                    okText="吊销"
-                    okButtonProps={{ danger: true }}
-                    onConfirm={() => revoke(k)}
-                  >
-                    <Button type="link" danger size="small">
-                      吊销
-                    </Button>
-                  </Popconfirm>
-                </Space>
-              ),
+            render: (_, k) => (
+              <Space size={0}>
+                {canEdit && (
+                  <Button type="link" size="small" onClick={() => open(k)}>
+                    修改
+                  </Button>
+                )}
+                <Popconfirm
+                  title="删除这把密钥？"
+                  description="使用它的程序会立刻无法调用，删除后不能恢复。"
+                  okText="删除"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() => remove(k)}
+                >
+                  <Button type="link" danger size="small">
+                    删除
+                  </Button>
+                </Popconfirm>
+              </Space>
+            ),
           },
         ]}
       />

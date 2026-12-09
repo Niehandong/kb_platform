@@ -387,7 +387,7 @@ export default function Accounts() {
         {keysOf && (
           <>
             {keysOf.account_type === "person" && (
-              <p className="muted">个人账号的密钥代表本人，只能由本人创建。这里可以查看和吊销。</p>
+              <p className="muted">个人账号的密钥代表本人，只能由本人创建和复制。这里可以查看和删除。</p>
             )}
             <KeyManager
               basePath={`/accounts/${keysOf.id}/keys`}

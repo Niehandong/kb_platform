@@ -292,6 +292,8 @@ export interface ApiKey {
   id: string;
   name: string;
   key_prefix: string;
+  /** 能否取回完整密钥复制；2026-12-09 之前创建的密钥不能 */
+  copyable: boolean;
   expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
