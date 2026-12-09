@@ -205,7 +205,7 @@ export default function KbList() {
         okText="创建"
         confirmLoading={saving}
         destroyOnHidden
-        width={560}
+        width={880}
       >
         <Form
           form={form}
@@ -219,48 +219,58 @@ export default function KbList() {
             embedding_model_id: (models.find((m) => m.is_default) ?? models[0])?.id,
           }}
         >
-          <Form.Item label="名称" name="name" rules={[{ required: true, whitespace: true, message: "请填写名称" }]}>
-            <Input maxLength={128} placeholder="例如 调阻机常见问题" />
-          </Form.Item>
-          <Form.Item label="描述" name="description">
-            <Input.TextArea maxLength={2000} rows={2} placeholder="放哪些资料、给谁用" />
-          </Form.Item>
-          <Form.Item name="is_public" valuePropName="checked" extra="公开后，平台上所有账号都能查看和检索这个知识库。">
-            <Checkbox>公开</Checkbox>
-          </Form.Item>
-          {models.length === 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message="平台还没有可用的向量模型，请联系平台管理员在「系统管理 → 模型连接」里添加连接和模型。"
-            />
-          )}
-          <Form.Item
-            label="向量模型"
-            name="embedding_model_id"
-            rules={[{ required: true, message: "请选择向量模型" }]}
-            extra="这个知识库的入库和检索都用它。之后可以在设置里更换，更换时会重建索引。"
-          >
-            <Select options={models.map((m) => ({ value: m.id, label: modelLabel(m) }))} />
-          </Form.Item>
-          <Form.Item
-            label="重排序模型"
-            name="rerank_model_id"
-            extra="可选。检索时用它给候选结果重新排序，通常能让最相关的内容排在前面；之后可以在设置里随时修改。"
-          >
-            <Select
-              allowClear
-              placeholder={rerankers.length ? "不重排序" : "平台还没有重排序模型"}
-              disabled={rerankers.length === 0}
-              options={rerankers.map((m) => ({ value: m.id, label: modelLabel(m) }))}
-            />
-          </Form.Item>
-          <RecallCountFields />
-          <p className="muted" style={{ margin: "0 0 8px" }}>
-            默认切分设置（上传文档时还可以改参数，切分方式不能改）
-          </p>
-          <ChunkConfigFields />
+          <div className="create-kb-grid">
+            <div>
+              <Form.Item label="名称" name="name" rules={[{ required: true, whitespace: true, message: "请填写名称" }]}>
+                <Input maxLength={128} placeholder="例如 调阻机常见问题" />
+              </Form.Item>
+              <Form.Item label="描述" name="description">
+                <Input.TextArea maxLength={2000} rows={2} placeholder="放哪些资料、给谁用" />
+              </Form.Item>
+              <Form.Item
+                name="is_public"
+                valuePropName="checked"
+                extra="公开后，平台上所有账号都能查看和检索这个知识库。"
+              >
+                <Checkbox>公开</Checkbox>
+              </Form.Item>
+              {models.length === 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message="平台还没有可用的向量模型，请联系平台管理员在「系统管理 → 模型连接」里添加连接和模型。"
+                />
+              )}
+              <Form.Item
+                label="向量模型"
+                name="embedding_model_id"
+                rules={[{ required: true, message: "请选择向量模型" }]}
+                extra="这个知识库的入库和检索都用它。之后可以在设置里更换，更换时会重建索引。"
+              >
+                <Select options={models.map((m) => ({ value: m.id, label: modelLabel(m) }))} />
+              </Form.Item>
+              <Form.Item
+                label="重排序模型"
+                name="rerank_model_id"
+                extra="可选。检索时用它给候选结果重新排序，通常能让最相关的内容排在前面；之后可以在设置里随时修改。"
+              >
+                <Select
+                  allowClear
+                  placeholder={rerankers.length ? "不重排序" : "平台还没有重排序模型"}
+                  disabled={rerankers.length === 0}
+                  options={rerankers.map((m) => ({ value: m.id, label: modelLabel(m) }))}
+                />
+              </Form.Item>
+              <RecallCountFields />
+            </div>
+            <div className="create-kb-chunk">
+              <p className="muted" style={{ margin: "0 0 8px" }}>
+                默认切分设置（上传文档时还可以改参数，切分方式不能改）
+              </p>
+              <ChunkConfigFields />
+            </div>
+          </div>
         </Form>
       </Modal>
     </PageContainer>

@@ -148,10 +148,9 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
   };
 
   return (
-    <Space direction="vertical" size={16} style={{ width: "100%" }}>
-      <Card title="基本设置">
+    <div className={manage ? "settings-grid" : undefined}>
+      <Card title="基本设置" className="settings-form">
         <Form
-          style={{ maxWidth: 640 }}
           layout="vertical"
           onFinish={save}
           initialValues={{
@@ -182,9 +181,9 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
       </Card>
 
       {manage && (
-        <>
+        <div className="settings-side">
           <Card title="向量模型与索引">
-            <div style={{ maxWidth: 640 }}>
+            <div>
               {kb.model_problem && (
                 <Alert
                   type="warning"
@@ -230,7 +229,7 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
             </div>
           </Card>
           <Card title="重排序">
-            <div style={{ maxWidth: 640 }}>
+            <div>
               <p className="muted">
                 设置后，检索时先多召回一些候选，再用重排序模型按与问题的相关程度重新排序，通常能让最相关的内容排在前面。
                 修改后立即生效，不需要重建索引；重排序模型暂时不可用时，检索照常返回未重排序的结果。
@@ -258,7 +257,7 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
             </div>
           </Card>
           <Card title="召回数量">
-            <p className="muted" style={{ marginTop: 0, maxWidth: 640 }}>
+            <p className="muted" style={{ marginTop: 0 }}>
               每次检索先从这个知识库找出「召回数量」条候选，有重排序模型时重排序，再保留「返回数量」条。
               同时检索多个知识库时，各库的结果统一按分数排序，取各库返回数量中的最大值条。修改后立即生效。
             </p>
@@ -282,8 +281,8 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
               删除这个知识库
             </Button>
           </Card>
-        </>
+        </div>
       )}
-    </Space>
+    </div>
   );
 }

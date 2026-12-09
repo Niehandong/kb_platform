@@ -1,20 +1,19 @@
 // 知识库的召回数量和返回数量（设计文档第 18 章），新建知识库和知识库设置共用。
-import { Form, InputNumber, Space } from "antd";
+import { Form, InputNumber } from "antd";
 
 export const DEFAULT_RECALL_TOP_K = 30;
 export const DEFAULT_RERANK_TOP_N = 10;
 
 export default function RecallCountFields() {
   return (
-    <Space size={24} wrap align="start">
+    <div className="count-fields">
       <Form.Item
         label="召回数量"
         name="recall_top_k"
         rules={[{ required: true, message: "请填写召回数量" }]}
         extra="先找出多少条候选，1~100。越大越不容易漏，重排序也越慢。"
-        style={{ maxWidth: 300 }}
       >
-        <InputNumber min={1} max={100} precision={0} style={{ width: 140 }} />
+        <InputNumber min={1} max={100} precision={0} style={{ width: "100%", maxWidth: 140 }} />
       </Form.Item>
       <Form.Item
         label="返回数量"
@@ -30,10 +29,9 @@ export default function RecallCountFields() {
           }),
         ]}
         extra="最终给调用方多少条，1~50；有重排序时是重排序后保留的条数。"
-        style={{ maxWidth: 300 }}
       >
-        <InputNumber min={1} max={50} precision={0} style={{ width: 140 }} />
+        <InputNumber min={1} max={50} precision={0} style={{ width: "100%", maxWidth: 140 }} />
       </Form.Item>
-    </Space>
+    </div>
   );
 }
