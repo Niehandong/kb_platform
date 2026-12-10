@@ -1,16 +1,22 @@
 import { ReadOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Form, Input } from "antd";
 import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Account, errorText, http } from "../../api";
 import { useAuth } from "../../auth";
+import { loginUrl, safeRedirect } from "../apps";
 
 export default function ChangePassword() {
   const { account, signIn } = useAuth();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!account) return <Navigate to="/login" replace />;
+  const redirect = safeRedirect(params.get("redirect"));
+  if (!account) {
+    location.replace(loginUrl());
+    return null;
+  }
   const forced = account.must_change_password;
 
   const submit = async (values: { old_password: string; new_password: string }) => {
@@ -22,7 +28,7 @@ export default function ChangePassword() {
         new_password: values.new_password,
       });
       signIn(data.token, data.account);
-      navigate("/kb", { replace: true });
+      location.replace(redirect);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -36,7 +42,7 @@ export default function ChangePassword() {
         <span className="shell-logo-mark">
           <ReadOutlined />
         </span>
-        知识库平台
+        诊断助手平台
       </div>
       <p className="login-slogan">
         {forced ? "首次登录，请先设置你自己的密码" : `为 ${account.display_name} 修改登录密码`}

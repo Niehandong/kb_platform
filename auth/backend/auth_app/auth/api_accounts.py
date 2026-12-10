@@ -10,7 +10,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, or_, select
 
 from auth_app.audit.service import log_operation
-from auth_app.auth import keys
+from auth_app.auth import keys, sessions
 from auth_app.auth.capabilities import account_out, set_capabilities
 from auth_app.auth.deps import AdminAccount, CurrentAccount, Db
 from auth_app.auth.models import (
@@ -41,7 +41,7 @@ from auth_app.auth.schemas import (
     KeyUpdateIn,
     ResetPasswordOut,
 )
-from auth_app.auth.security import generate_password, hash_password, next_cutoff
+from auth_app.auth.security import generate_password, hash_password
 from auth_app.common.errors import AppError
 
 router = APIRouter(tags=["账号管理"])
@@ -241,8 +241,6 @@ def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, 
     before = {name: getattr(account, name) for name in changes}
     for name, value in changes.items():
         setattr(account, name, value.strip() if isinstance(value, str) and name == "display_name" else value)
-    if changes.get("status") == STATUS_DISABLED:
-        account.token_valid_after = next_cutoff(account.token_valid_after)
     if capabilities:
         if account.account_type != ACCOUNT_PERSON:
             raise AppError(400, "INVALID_PARAM", "服务账号不能登录管理界面，不适用能力设置")
@@ -255,6 +253,11 @@ def update_account(account_id: str, body: AccountUpdateIn, admin: AdminAccount, 
             db, admin.id, "account.update", "account", account.id, detail={"before": before, "after": changes}
         )
         db.commit()
+    # 登录会话（设计文档 24.5 节）：停用时立即下线；显示名、管理员身份变了更新会话里的信息
+    if changes.get("status") == STATUS_DISABLED:
+        sessions.revoke_account(account.id)
+    elif {"display_name", "is_admin"} & set(changes):
+        sessions.refresh_account(account)
     return account_out(db, account)
 
 
@@ -270,11 +273,11 @@ def reset_password(account_id: str, admin: AdminAccount, db: Db) -> ResetPasswor
     password = generate_password()
     account.password_hash = hash_password(password)
     account.must_change_password = True
-    account.token_valid_after = next_cutoff(account.token_valid_after)
     log_operation(
         db, admin.id, "account.reset_password", "account", account.id, detail={"username": account.username}
     )
     db.commit()
+    sessions.revoke_account(account.id)
     return ResetPasswordOut(new_password=password)
 
 

@@ -15,7 +15,7 @@ cp .env.example .env      # 按文件内注释修改标有【必改】的项
 docker compose up -d      # 首次会构建镜像，需要几分钟
 ```
 
-启动后访问 `http://服务器地址:8200`。
+启动后访问 `http://服务器地址:8200`：`/kb/` 知识库管理，`/auth/` 认证管理（统一登录页 `/auth/login`）。原来的页面地址会自动跳到新地址。
 
 **服务划分**（设计文档第 20 章）：
 
@@ -123,10 +123,9 @@ cd ../../kb/backend && cp .env.example .env # 密码与 deploy/.env 保持一致
 ./manage.sh migrate
 ./manage.sh start
 
-# 5. 管理界面
-cd ../frontend
-npm install                                # 只需一次
-npm run dev                                # http://127.0.0.1:8220
+# 5. 界面：认证管理（含统一登录页）和知识库管理，两个都要启动
+cd ../../auth/frontend && npm install && npm run dev   # http://127.0.0.1:8221/auth/
+cd ../../kb/frontend && npm install && npm run dev     # http://127.0.0.1:8220/kb/
 ```
 
 | 命令 | 作用 |
@@ -134,12 +133,13 @@ npm run dev                                # http://127.0.0.1:8220
 | `auth/backend/manage.sh start\|stop\|restart\|status` | 启停认证服务（8211） |
 | `kb/backend/manage.sh start\|stop\|restart\|status [api\|worker]` | 启停知识库服务（8210）和任务进程，不写进程名表示两个都操作 |
 | `./manage.sh migrate` | 执行本服务的数据库迁移（每个服务一套迁移、各自的版本表） |
-| `KB_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
+| `KB_WEB_HOST=0.0.0.0 npm run dev`、`AUTH_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
 
 - 每个服务的 `backend/main.py` 是启动入口：`python main.py` 或 `uvicorn main:app`。
 - 各服务读同一个签名密钥文件，默认是仓库根目录的 `run/secret_key`，由认证服务首次启动时生成。
 - 首次启动认证服务时创建 `admin`，初始密码在仓库根目录的 `run/initial_admin_password`。
-- 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，其余 `/api`、`/open` 请求转给 8210。
+- 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，其余 `/api`、`/open` 请求转给 8210；知识库管理界面的开发服务器还把 `/auth/` 转给认证管理界面（8221），所以从 8220 打开即可登录。
+- 登录会话存在 Redis 里（设计文档 24.5 节），Redis 不可用时不能登录。
 - 接口文档：知识库服务 `http://127.0.0.1:8210/api/v1/docs`，认证服务 `http://127.0.0.1:8211/api/v1/auth/docs`
 - 日志在 `auth/backend/logs/auth/app.log`、`kb/backend/logs/api/app.log` 和 `kb/backend/logs/worker/app.log`。
 - 修改数据表后生成迁移：在对应服务的 `backend` 目录执行 `PYTHONPATH=. ../../.venv/bin/alembic revision --autogenerate -m "说明"`。表和字段都必须写注释。
@@ -152,9 +152,10 @@ npm run dev                                # http://127.0.0.1:8220
 ```
 auth/        认证服务：登录、账号、分组、密钥、授权、权限判定
   backend/   main.py 入口，auth_app/ 代码，migrations/ 迁移，manage.sh，Dockerfile
+  frontend/  认证管理界面 /auth/：统一登录页、修改密码、账号、分组、我的密钥、操作日志
 kb/          知识库服务
   backend/   main.py 入口，worker.py 任务进程，kb_app/ 代码（kb/ 知识库模块，modelhub、ops、audit、common、authclient）
-  frontend/  管理界面（React、Ant Design）
+  frontend/  知识库管理界面 /kb/：知识库、文档、召回测试、检索记录、模型连接、系统状态
 deploy/      一键部署：docker-compose.yaml、.env.example、nginx 配置与镜像
 docs/        设计文档、召回接口使用说明
 requirements.txt  三个服务共用的依赖（根目录一个 .venv）

@@ -52,6 +52,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAccount(next);
   };
   const signOut = () => {
+    // 让认证服务删掉这个会话；失败也照常清掉本地凭证
+    http.post("/auth/logout").catch(() => undefined);
     tokenStore.clear();
     setAccount(null);
     setModules(null);

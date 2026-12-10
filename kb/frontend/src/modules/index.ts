@@ -1,14 +1,8 @@
-// 前端已有的全部模块。新增模块：在 modules 下建目录、写 index.tsx，再加到这里；
-// 是否显示由后端的 MODULES 配置决定（GET /modules）。
-import authModule from "./auth";
+// 知识库管理界面（/kb/）的模块。账号、分组、密钥、操作日志在认证管理界面（auth/frontend），
+// modules/auth 下只留授权页面用到的「选择账号或分组」组件和操作日志的中文名。
 import kbModule from "./kb";
 import { FrontendModule } from "./types";
 
-// 顺序就是菜单顺序：业务模块在前，认证模块（我的密钥）在后
-const ALL: FrontendModule[] = [kbModule, authModule];
-
-/** 后端已启用的模块。还没读到后端信息时只有认证模块。 */
-export function enabledModules(names: string[] | undefined): FrontendModule[] {
-  const enabled = new Set(names ?? ["auth"]);
-  return ALL.filter((m) => enabled.has(m.name));
+export function enabledModules(): FrontendModule[] {
+  return [kbModule];
 }

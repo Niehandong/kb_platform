@@ -1,17 +1,30 @@
 import { LockOutlined, ReadOutlined, UserOutlined } from "@ant-design/icons";
 import { Alert, Button, Card, Form, Input } from "antd";
 import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Account, errorText, http } from "../../api";
 import { useAuth } from "../../auth";
+import { safeRedirect } from "../apps";
 
 export default function Login() {
   const { account, signIn } = useAuth();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // 登录后回到来的地方（门户、知识库管理或认证管理）；没有时进门户
+  const redirect = safeRedirect(params.get("redirect"));
+  const forward = (mustChange: boolean) => {
+    if (mustChange) navigate(`/change-password?redirect=${encodeURIComponent(redirect)}`, { replace: true });
+    else location.replace(redirect);
+  };
 
-  if (account) return <Navigate to={account.must_change_password ? "/change-password" : "/kb"} replace />;
+  if (account?.must_change_password)
+    return <Navigate to={`/change-password?redirect=${encodeURIComponent(redirect)}`} replace />;
+  if (account) {
+    location.replace(redirect);
+    return null;
+  }
 
   const submit = async (values: { username: string; password: string }) => {
     setBusy(true);
@@ -19,7 +32,7 @@ export default function Login() {
     try {
       const { data } = await http.post<{ token: string; account: Account }>("/auth/login", values);
       signIn(data.token, data.account);
-      navigate(data.account.must_change_password ? "/change-password" : "/kb", { replace: true });
+      forward(data.account.must_change_password);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -33,9 +46,9 @@ export default function Login() {
         <span className="shell-logo-mark">
           <ReadOutlined />
         </span>
-        知识库平台
+        诊断助手平台
       </div>
-      <p className="login-slogan">把说明书、规格书、常见问题切好、存好、管好，让每个应用都从这里取用</p>
+      <p className="login-slogan">登录一次，诊断助手、知识库管理、认证管理通用</p>
       <Card className="login-card" title="账号密码登录">
         {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
         <Form onFinish={submit} requiredMark={false} size="large">
@@ -53,7 +66,7 @@ export default function Login() {
           没有账号或忘记密码，请联系平台管理员。
         </p>
       </Card>
-      <div className="login-foot">知识库平台 · 文档入库与检索</div>
+      <div className="login-foot">诊断助手平台 · 统一登录</div>
     </div>
   );
 }

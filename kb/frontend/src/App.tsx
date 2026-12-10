@@ -1,8 +1,7 @@
-// 管理界面的外壳（Ant Design Pro 风格）：深色侧边菜单 + 顶栏 + 内容区。
-// 菜单和页面由已启用的模块组装（见 modules/index.ts），平台公共页面固定在后面。
+// 知识库管理界面（/kb/）的外壳：深色侧边菜单 + 顶栏 + 内容区。
+// 登录、修改密码在认证管理界面（/auth/login、/auth/change-password），未登录时整页跳过去。
 import {
   ApiOutlined,
-  AuditOutlined,
   DashboardOutlined,
   DownOutlined,
   LockOutlined,
@@ -19,17 +18,15 @@ import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react
 import { useAuth } from "./auth";
 import { enabledModules } from "./modules";
 import { MenuEntry } from "./modules/types";
+import { changePasswordUrl, loginUrl } from "./platform/apps";
+import AppSwitcher from "./platform/components/AppSwitcher";
 import { Crumb, MenuTrailContext } from "./platform/components/PageContainer";
-import ChangePassword from "./platform/pages/ChangePassword";
-import Login from "./platform/pages/Login";
-import Logs from "./platform/pages/Logs";
 import Models from "./platform/pages/Models";
 import SystemStatus from "./platform/pages/SystemStatus";
 
 // 平台公共部分的管理页面
 const PLATFORM_ADMIN_MENU: MenuEntry[] = [
   { key: "/models", icon: <ApiOutlined />, label: "模型连接" },
-  { key: "/logs", icon: <AuditOutlined />, label: "操作日志" },
   { key: "/system", icon: <DashboardOutlined />, label: "系统状态" },
 ];
 
@@ -37,13 +34,18 @@ const ADMIN_GROUP = "admin";
 const COLLAPSED_KEY = "kb.sider.collapsed";
 
 function useModules() {
-  const { modules } = useAuth();
-  return enabledModules(modules?.modules.map((m) => m.name));
+  return enabledModules();
+}
+
+/** 跳到别的界面（整页跳转，不经过本界面的路由） */
+function Leave({ to }: { to: string }) {
+  location.replace(to);
+  return null;
 }
 
 /** 登录后的首页：第一个模块的第一个菜单 */
 function homeOf(modules: ReturnType<typeof enabledModules>) {
-  return modules.flatMap((m) => m.menu ?? [])[0]?.key ?? "/keys";
+  return modules.flatMap((m) => m.menu ?? [])[0]?.key ?? "/bases";
 }
 
 function useHome() {
@@ -64,8 +66,8 @@ function Shell() {
     [modules, account?.is_admin],
   );
 
-  if (!account) return <Navigate to="/login" replace />;
-  if (account.must_change_password) return <Navigate to="/change-password" replace />;
+  if (!account) return <Leave to={loginUrl()} />;
+  if (account.must_change_password) return <Leave to={changePasswordUrl()} />;
 
   const items: MenuProps["items"] = [
     ...userMenu,
@@ -113,7 +115,7 @@ function Shell() {
           <span className="shell-logo-mark">
             <ReadOutlined />
           </span>
-          {!collapsed && <span className="shell-logo-text">知识库平台</span>}
+          {!collapsed && <span className="shell-logo-text">知识库管理</span>}
         </div>
         <Menu
           theme="dark"
@@ -135,6 +137,7 @@ function Shell() {
             onClick={toggle}
           />
           <div style={{ flex: 1 }} />
+          <AppSwitcher current="kb" isAdmin={account.is_admin} />
           <Dropdown
             placement="bottomRight"
             menu={{
@@ -143,7 +146,7 @@ function Shell() {
                   key: "password",
                   icon: <LockOutlined />,
                   label: "修改密码",
-                  onClick: () => navigate("/change-password"),
+                  onClick: () => location.assign(changePasswordUrl()),
                 },
                 { type: "divider" },
                 {
@@ -152,7 +155,7 @@ function Shell() {
                   label: "退出登录",
                   onClick: () => {
                     signOut();
-                    navigate("/login");
+                    location.replace(loginUrl("/"));
                   },
                 },
               ],
@@ -175,7 +178,7 @@ function Shell() {
             <Outlet />
           </MenuTrailContext.Provider>
         </Layout.Content>
-        <Layout.Footer className="shell-footer">知识库平台 · 文档入库与检索</Layout.Footer>
+        <Layout.Footer className="shell-footer">诊断助手平台 · 知识库管理</Layout.Footer>
       </Layout>
     </Layout>
   );
@@ -201,8 +204,6 @@ export default function App() {
   }
   return (
     <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/change-password" element={<ChangePassword />} />
       <Route element={<Shell />}>
         {modules
           .flatMap((m) => m.routes ?? [])
@@ -216,7 +217,6 @@ export default function App() {
               <Route key={r.path} path={r.path} element={r.element} />
             ))}
           <Route path="/models" element={<Models />} />
-          <Route path="/logs" element={<Logs />} />
           <Route path="/system" element={<SystemStatus />} />
         </Route>
       </Route>

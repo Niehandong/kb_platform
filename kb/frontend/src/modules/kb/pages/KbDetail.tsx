@@ -39,7 +39,7 @@ export default function KbDetail() {
     return () => window.clearTimeout(timer.current);
   }, [kb, load]);
 
-  if (error) return <Result status="warning" title={error} extra={<Link to="/kb">回到知识库列表</Link>} />;
+  if (error) return <Result status="warning" title={error} extra={<Link to="/bases">回到知识库列表</Link>} />;
   if (!kb)
     return (
       <div className="center-spin">
@@ -65,7 +65,7 @@ export default function KbDetail() {
 
   return (
     <PageContainer
-      breadcrumb={[{ title: "工作台" }, { title: "知识库", to: "/kb" }, { title: kb.name }]}
+      breadcrumb={[{ title: "工作台" }, { title: "知识库", to: "/bases" }, { title: kb.name }]}
       title={kb.name}
       tags={
         <>

@@ -7,9 +7,9 @@ from fastapi import APIRouter
 from sqlalchemy import select
 
 from auth_app.audit.service import log_operation
-from auth_app.auth import keys
+from auth_app.auth import keys, sessions
 from auth_app.auth.capabilities import account_out
-from auth_app.auth.deps import CurrentAccount, Db, LoginAccount
+from auth_app.auth.deps import CurrentAccount, Db, LoginAccount, SessionId
 from auth_app.auth.models import ACCOUNT_PERSON, STATUS_ACTIVE, Account
 from auth_app.auth.schemas import (
     AccountOut,
@@ -22,12 +22,7 @@ from auth_app.auth.schemas import (
     LoginIn,
     LoginOut,
 )
-from auth_app.auth.security import (
-    create_token,
-    hash_password,
-    next_cutoff,
-    verify_password,
-)
+from auth_app.auth.security import hash_password, verify_password
 from auth_app.common.clients import get_redis
 from auth_app.common.errors import AppError
 
@@ -89,11 +84,17 @@ def login(body: LoginIn, db: Db) -> LoginOut:
         raise AppError(403, "ACCOUNT_DISABLED", "账号已停用，请联系平台管理员")
 
     _clear_failures(username)
+    token, expires_at = sessions.create(account)
     account.last_login_at = datetime.now(UTC)
     db.commit()
-    token, expires_at = create_token(account.id, account.token_valid_after)
     logger.info("登录成功：%s", username)
     return LoginOut(token=token, expires_at=expires_at, account=account_out(db, account))
+
+
+@router.post("/auth/logout", summary="退出登录：当前凭证立即失效")
+def logout(account: LoginAccount, sid: SessionId) -> dict:
+    sessions.revoke(account.id, sid)
+    return {"ok": True}
 
 
 @router.get("/auth/me", response_model=AccountOut, summary="当前登录的账号")
@@ -110,11 +111,11 @@ def change_password(body: ChangePasswordIn, account: LoginAccount, db: Db) -> Lo
 
     account.password_hash = hash_password(body.new_password)
     account.must_change_password = False
-    # 让此前签发的登录凭证全部失效，再签发一个新的给当前会话
-    account.token_valid_after = next_cutoff(account.token_valid_after)
     log_operation(db, account.id, "auth.change_password", "account", account.id)
     db.commit()
-    token, expires_at = create_token(account.id, account.token_valid_after)
+    # 让这个账号此前的会话全部失效，再给当前会话签发一个新的
+    sessions.revoke_account(account.id)
+    token, expires_at = sessions.create(account)
     return LoginOut(token=token, expires_at=expires_at, account=account_out(db, account))
 
 

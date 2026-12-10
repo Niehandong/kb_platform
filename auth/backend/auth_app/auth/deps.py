@@ -14,7 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from auth_app.auth import access
+from auth_app.auth import access, sessions
 from auth_app.auth.keys import Scopes, check_rate_limit, key_scopes
 from auth_app.auth.models import ACCOUNT_PERSON, STATUS_ACTIVE, Account, ApiKey
 from auth_app.auth.security import API_KEY_PREFIX, decode_token, hash_api_key
@@ -28,17 +28,31 @@ Db = Annotated[Session, Depends(get_db)]
 _LAST_USED_INTERVAL = timedelta(minutes=1)
 
 
-def login_account(cred: Credentials, db: Db) -> Account:
-    """已登录的账号。允许「必须修改密码」的账号通过，只用于查看自己和修改密码。"""
-    if cred is None:
+def session_of(token: str | None) -> tuple[str, dict]:
+    """校验登录凭证（设计文档 24.5 节）：验签名，再从 Redis 读会话。返回（会话编号，会话里的用户信息）。"""
+    if not token:
         raise AppError(401, "NOT_LOGGED_IN", "请先登录")
-    payload = decode_token(cred.credentials)
+    payload = decode_token(token)
     if payload is None:
         raise AppError(401, "INVALID_TOKEN", "登录已失效，请重新登录")
-    account = db.get(Account, payload["sub"])
-    if account is None or account.status != STATUS_ACTIVE or account.account_type != ACCOUNT_PERSON:
+    info = sessions.read(payload["sid"])
+    if info is None or info.get("id") != payload["sub"]:
         raise AppError(401, "INVALID_TOKEN", "登录已失效，请重新登录")
-    if account.token_valid_after and payload["iat"] < int(account.token_valid_after.timestamp()):
+    return payload["sid"], info
+
+
+def current_sid(cred: Credentials) -> str:
+    return session_of(cred.credentials if cred else None)[0]
+
+
+def login_account(cred: Credentials, db: Db) -> Account:
+    """已登录的账号。允许「必须修改密码」的账号通过，只用于查看自己和修改密码。
+
+    会话由 Redis 判定；认证服务自己的接口还要改数据，所以再取一次数据库里的账号。
+    """
+    _, info = session_of(cred.credentials if cred else None)
+    account = db.get(Account, info["id"])
+    if account is None or account.status != STATUS_ACTIVE or account.account_type != ACCOUNT_PERSON:
         raise AppError(401, "INVALID_TOKEN", "登录已失效，请重新登录")
     return account
 
@@ -114,3 +128,4 @@ LoginAccount = Annotated[Account, Depends(login_account)]
 CurrentAccount = Annotated[Account, Depends(current_account)]
 AdminAccount = Annotated[Account, Depends(require_admin)]
 Caller = Annotated[KeyCaller, Depends(key_caller)]
+SessionId = Annotated[str, Depends(current_sid)]

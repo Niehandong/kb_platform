@@ -18,5 +18,5 @@ export function parseSource(params: URLSearchParams): RetrievalSource {
 
 /** 详情页应高亮的菜单项 */
 export function sourceMenu(source: RetrievalSource): string {
-  return source.from === "all" ? "/retrievals" : source.from === "kb" ? "/kb" : "/my-retrievals";
+  return source.from === "all" ? "/retrievals" : source.from === "kb" ? "/bases" : "/my-retrievals";
 }

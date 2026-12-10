@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from auth_app.auth import access, capabilities, grants, modules, resources
-from auth_app.auth.deps import Db, key_caller, login_account
+from auth_app.auth.deps import Db, key_caller, session_of
 from auth_app.auth.keys import key_scopes
 from auth_app.auth.models import Account, ApiKey, ResourceGrant
 from auth_app.common import internal
@@ -62,10 +62,10 @@ class TokenIn(BaseModel):
     token: str
 
 
-@router.post("/verify/token", response_model=Identity, summary="校验登录凭证")
-def verify_token(body: TokenIn, db: Db) -> Identity:
-    cred = HTTPAuthorizationCredentials(scheme="Bearer", credentials=body.token)
-    return _identity(login_account(cred, db))
+@router.post("/verify/token", response_model=Identity, summary="校验登录凭证，用户信息取自 Redis 里的会话")
+def verify_token(body: TokenIn) -> Identity:
+    _, info = session_of(body.token)
+    return Identity(**info)
 
 
 class KeyIn(BaseModel):

@@ -77,7 +77,7 @@ export default function KbList() {
     try {
       const { data } = await http.post<Kb>("/knowledge-bases", values);
       message.success("知识库已创建");
-      navigate(`/kb/${data.id}`);
+      navigate(`/bases/${data.id}`);
     } catch (e) {
       message.error(errorText(e));
     } finally {
@@ -144,7 +144,7 @@ export default function KbList() {
                 key={kb.id}
                 hoverable
                 className="kb-card"
-                onClick={() => navigate(`/kb/${kb.id}`)}
+                onClick={() => navigate(`/bases/${kb.id}`)}
                 actions={[
                   <span key="docs" className="num">
                     <FileTextOutlined /> {kb.document_count} 份文档
@@ -160,7 +160,7 @@ export default function KbList() {
                       <DatabaseOutlined />
                     </span>
                   }
-                  title={<Link to={`/kb/${kb.id}`}>{kb.name}</Link>}
+                  title={<Link to={`/bases/${kb.id}`}>{kb.name}</Link>}
                   description={
                     <>
                       <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} className="kb-card-desc">

@@ -38,7 +38,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ConfigProvider locale={zhCN} theme={theme}>
       <AntApp>
-        <BrowserRouter>
+        <BrowserRouter basename="/kb">
           <AuthProvider>
             <App />
           </AuthProvider>

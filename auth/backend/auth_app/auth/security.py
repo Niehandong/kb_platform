@@ -44,27 +44,11 @@ def _secret_key() -> str:
     return get_settings().resolve_secret_key()
 
 
-def next_cutoff(previous: datetime | None) -> datetime:
-    """新的凭证分界点：此时间之前签发的登录凭证一律失效。
-
-    取下一个整秒，并且严格晚于上一个分界点。这样无论此刻之前签发过什么凭证
-    （包括上一次改密时签发在旧分界点上的那个），都落在新分界点之前。
-    """
-    cutoff = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
-    if previous is not None and cutoff <= previous:
-        cutoff = previous + timedelta(seconds=1)
-    return cutoff
-
-
-def create_token(account_id: str, valid_after: datetime | None = None) -> tuple[str, datetime]:
-    """签发登录凭证，返回凭证和过期时间。
-
-    valid_after 是账号的凭证分界点；签发时间不早于它，新凭证才不会被分界点判为失效。
-    """
+def create_token(account_id: str, sid: str) -> tuple[str, datetime]:
+    """签发登录凭证，返回凭证和过期时间。sid 是 Redis 里会话的编号（见 auth_app.auth.sessions）。"""
     now = datetime.now(UTC)
-    issued_at = max(now, valid_after) if valid_after else now
     expires_at = now + timedelta(hours=get_settings().TOKEN_EXPIRE_HOURS)
-    payload = {"sub": account_id, "iat": int(issued_at.timestamp()), "exp": int(expires_at.timestamp())}
+    payload = {"sub": account_id, "sid": sid, "iat": int(now.timestamp()), "exp": int(expires_at.timestamp())}
     return jwt.encode(payload, _secret_key(), algorithm=_JWT_ALGORITHM), expires_at
 
 
@@ -75,8 +59,8 @@ def decode_token(token: str) -> dict | None:
             token,
             _secret_key(),
             algorithms=[_JWT_ALGORITHM],
-            options={"require": ["sub", "iat", "exp"]},
-            leeway=5,  # 签发时间可能被推到下一个整秒，留出余量
+            options={"require": ["sub", "sid", "iat", "exp"]},
+            leeway=5,
         )
     except jwt.PyJWTError:
         return None

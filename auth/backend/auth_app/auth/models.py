@@ -49,7 +49,7 @@ class Account(Base, TimestampMixin):
         Boolean, default=False, comment="下次登录是否必须修改密码"
     )
     token_valid_after: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), comment="此时间之前签发的登录凭证一律失效；修改或重置密码时更新"
+        DateTime(timezone=True), comment="已不再使用：登录会话改存 Redis，由删除会话让凭证失效（设计文档 24.5 节）"
     )
     last_login_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment="最近一次登录时间"

@@ -139,7 +139,7 @@ export default function SettingsTab({ kb, onChanged }: { kb: Kb; onChanged: () =
             params: purge.checked ? { purge_retrieval: true } : undefined,
           });
           message.success("知识库已删除");
-          navigate("/kb");
+          navigate("/bases");
         } catch (e) {
           message.error(errorText(e));
         }

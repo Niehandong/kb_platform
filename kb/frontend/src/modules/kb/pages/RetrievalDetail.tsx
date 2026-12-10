@@ -920,8 +920,8 @@ function backCrumbs(source: RetrievalSource, data?: Detail): { title: string; to
     const name = index >= 0 ? data!.kb_names[index] : "知识库详情";
     return [
       { title: "工作台" },
-      { title: "知识库", to: "/kb" },
-      { title: name, to: `/kb/${source.kbId}?tab=retrievals` },
+      { title: "知识库", to: "/bases" },
+      { title: name, to: `/bases/${source.kbId}?tab=retrievals` },
     ];
   }
   return [{ title: "工作台" }, { title: "我的检索记录", to: "/my-retrievals" }];

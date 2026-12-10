@@ -1,5 +1,6 @@
-// 接口调用。所有请求带登录凭证；登录失效时回到登录页。
+// 接口调用。所有请求带登录凭证；登录失效时回到统一登录页（/auth/login）。
 import axios, { AxiosError } from "axios";
+import { changePasswordUrl, loginUrl } from "./platform/apps";
 
 const TOKEN_KEY = "kb_platform_token";
 
@@ -21,12 +22,11 @@ http.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiError>) => {
     const code = error.response?.data?.code;
-    const onLogin = location.pathname === "/login";
-    if (error.response?.status === 401 && !onLogin && code !== "LOGIN_FAILED") {
+    if (error.response?.status === 401) {
       tokenStore.clear();
-      location.href = "/login";
-    } else if (code === "PASSWORD_CHANGE_REQUIRED" && location.pathname !== "/change-password") {
-      location.href = "/change-password";
+      location.href = loginUrl();
+    } else if (code === "PASSWORD_CHANGE_REQUIRED") {
+      location.href = changePasswordUrl();
     }
     return Promise.reject(error);
   },
