@@ -18,6 +18,7 @@ from kb_app.kb.retrieval.schemas import (
     OpenSearchIn,
     SearchIn,
     SearchOut,
+    UserSearchIn,
 )
 
 open_router = APIRouter(tags=["对外接口"])
@@ -44,6 +45,24 @@ def search(body: OpenSearchIn, caller: Caller, db: Db) -> SearchOut:
 )
 def recall_test(body: SearchIn, account: CurrentAccount, db: Db) -> SearchOut:
     return service.search(db, account, body, None)
+
+
+@console_router.post(
+    "/retrieval/search",
+    response_model=SearchOut,
+    summary="用用户本人的登录凭证在指定的知识库里检索（门户的助手使用，设计文档 25.5 节）",
+    description="kb_ids 必填。没有只读权限或不存在的知识库从范围里剔除，不报错，在 skipped 里说明；"
+    "一个可查的都没有时返回 403 KB_FORBIDDEN。检索方式为融合检索，召回数量、重排序按各知识库的设置。"
+    "source、assistant_id、conversation_id 写入检索记录。",
+)
+def user_search(body: UserSearchIn, account: CurrentAccount, db: Db) -> SearchOut:
+    params = SearchIn(query=body.query, kb_ids=body.kb_ids, trace_id=body.conversation_id)
+    origin = {
+        "source": body.source,
+        "assistant_id": body.assistant_id,
+        "conversation_id": body.conversation_id,
+    }
+    return service.search(db, account, params, None, lenient=True, origin=origin)
 
 
 @open_router.get("/knowledge-bases", response_model=list[OpenKbOut], summary="这把密钥可以检索的知识库")

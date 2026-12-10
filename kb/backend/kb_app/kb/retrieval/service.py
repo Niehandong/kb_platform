@@ -65,11 +65,20 @@ _pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="retrieval")
 
 
 def search(
-    db: Session, account: Account, body: SearchIn, api_key_id: str | None, scope: set[str] | None = None
+    db: Session,
+    account: Account,
+    body: SearchIn,
+    api_key_id: str | None,
+    scope: set[str] | None = None,
+    *,
+    lenient: bool = False,
+    origin: dict[str, str | None] | None = None,
 ) -> SearchOut:
     """执行一次检索并写检索记录（汇总、过程详情、切片摘要）。被拒绝和出错的请求也会记录。
 
     scope：密钥限定的知识库，None 表示不限定（等同账号本人的权限）。
+    lenient：指定的知识库里不存在、无权限、暂时不能检索的剔除并在 skipped 中说明，不整体报错（门户检索）。
+    origin：写进检索记录的来源、助手、会话（设计文档 25.5 节）。
     """
     trace = RetrievalTrace()
     trace.conditions["request"] = body.model_dump(mode="json")
@@ -77,7 +86,7 @@ def search(
     status, error_code, count = "ok", None, 0
     searched: list[str] = list(body.kb_ids or [])
     try:
-        result = _search(db, account, body, scope, trace)
+        result = _search(db, account, body, scope, trace, lenient)
         searched = result.kb_ids
         result.took_ms = trace.elapsed_ms()
         result.retrieval_id = trace.retrieval_id
@@ -95,7 +104,7 @@ def search(
         trace.set_error(error_code, f"{type(exc).__name__}: {exc}"[:500], STAGE_INTERNAL)
         raise AppError(500, "INTERNAL_ERROR", "服务器内部错误", {"retrieval_id": trace.retrieval_id}) from exc
     finally:
-        _write_log(trace, account.id, api_key_id, body, searched, status, error_code, count)
+        _write_log(trace, account.id, api_key_id, body, searched, status, error_code, count, origin or {})
 
 
 def _write_log(
@@ -107,6 +116,7 @@ def _write_log(
     status: str,
     error_code: str | None,
     count: int,
+    origin: dict[str, str | None],
 ) -> None:
     """汇总、详情、切片摘要在同一个事务里同步写入。详情用保存点单独回滚：详情写失败时汇总照样保存，
     并标记 detail_status = missing。用独立的连接写：检索失败时也要写，且记录写失败不能影响检索结果。
@@ -134,6 +144,9 @@ def _write_log(
                     error_code=error_code,
                     detail_status=DETAIL_SAVED,
                     failed_stage=trace.error["stage"] if trace.error else None,
+                    source=origin.get("source"),
+                    assistant_id=origin.get("assistant_id"),
+                    conversation_id=origin.get("conversation_id"),
                 )
             )
             try:
@@ -230,15 +243,46 @@ def _unavailable_reason(db: Session, kb: KnowledgeBase, use_vector: bool) -> tup
     return None
 
 
+def _resolve_lenient(
+    db: Session, account: Account, kb_ids: list[str], use_vector: bool
+) -> tuple[list[KnowledgeBase], list[SkippedKb]]:
+    """门户检索（设计文档 25.5 节）：指定的库里不存在或没有权限的剔除，暂时不能检索的跳过，都在 skipped 里说明。
+    一个有权限的都没有时返回 403。"""
+    levels = _levels(db, account, None, kb_ids)
+    found = {
+        kb.id: kb
+        for kb in db.scalars(
+            select(KnowledgeBase).where(KnowledgeBase.id.in_(levels), KnowledgeBase.status != KB_DELETING)
+        )
+    }
+    if not found:
+        raise AppError(403, "KB_FORBIDDEN", "以下知识库不存在或没有权限", {"kb_ids": kb_ids})
+    usable, skipped = [], []
+    for kb_id in kb_ids:
+        kb = found.get(kb_id)
+        if kb is None:
+            # 不存在和无权限一样处理，不泄露名称
+            skipped.append(SkippedKb(kb_id=kb_id, kb_name="", reason="不存在或没有权限"))
+            continue
+        reason = _unavailable_reason(db, kb, use_vector)
+        if reason:
+            skipped.append(SkippedKb(kb_id=kb.id, kb_name=kb.name, reason=reason[1]))
+        else:
+            usable.append(kb)
+    return usable, skipped
+
+
 def _resolve_kbs(
-    db: Session, account: Account, body: SearchIn, scope: set[str] | None
+    db: Session, account: Account, body: SearchIn, scope: set[str] | None, lenient: bool = False
 ) -> tuple[list[KnowledgeBase], list[SkippedKb]]:
     """确定本次检索哪些知识库。
 
-    指定了知识库：任何一个不能检索都整体报错，调用方明确要的库不能悄悄少查。
+    指定了知识库：任何一个不能检索都整体报错，调用方明确要的库不能悄悄少查（lenient 时改为剔除并说明）。
     没有指定：在能访问的全部库里检索，暂时不能检索的跳过并在结果里说明。
     """
     use_vector = body.mode in ("vector", "hybrid")
+    if body.kb_ids is not None and lenient:
+        return _resolve_lenient(db, account, body.kb_ids, use_vector)
     if body.kb_ids is not None:
         kbs = _authorized_kbs(db, account, body.kb_ids, scope)
         problems: dict[str, tuple[str, list[str]]] = {}
@@ -296,11 +340,16 @@ def _model_names(db: Session, model_ids: set[str]) -> dict[str, str]:
 
 
 def _search(
-    db: Session, account: Account, body: SearchIn, scope: set[str] | None, trace: RetrievalTrace
+    db: Session,
+    account: Account,
+    body: SearchIn,
+    scope: set[str] | None,
+    trace: RetrievalTrace,
+    lenient: bool = False,
 ) -> SearchOut:
     trace.stage = STAGE_RESOLVE
     with trace.timed("resolve"):
-        kbs, skipped = _resolve_kbs(db, account, body, scope)
+        kbs, skipped = _resolve_kbs(db, account, body, scope, lenient)
     trace.conditions["skipped"] = [s.model_dump() for s in skipped]
     kb_ids = [kb.id for kb in kbs]
     use_vector = body.mode in ("vector", "hybrid")

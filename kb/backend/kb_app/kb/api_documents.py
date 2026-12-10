@@ -576,7 +576,10 @@ def update_document(doc_id: str, body: DocumentUpdateIn, account: CurrentAccount
     return doc_out(db, doc)
 
 
-@router.delete("/documents/{doc_id}", summary="删除文档：文档和切片标记删除，原始文件保留，向量库中的数据移除；界面上不能恢复")
+@router.delete(
+    "/documents/{doc_id}",
+    summary="删除文档：文档和切片标记删除，原始文件保留，向量库中的数据移除；界面上不能恢复",
+)
 def delete_document(
     doc_id: str,
     account: CurrentAccount,

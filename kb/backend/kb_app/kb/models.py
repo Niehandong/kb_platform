@@ -245,8 +245,14 @@ class RetrievalLog(Base):
             postgresql_where=text("trace_id IS NOT NULL"),
         ),
         Index("ix_retrieval_log_kb_ids", "kb_ids", postgresql_using="gin"),
+        Index(
+            "ix_retrieval_log_conversation_id_created_at",
+            "conversation_id",
+            "created_at",
+            postgresql_where=text("conversation_id IS NOT NULL"),
+        ),
         {
-            "comment": "检索记录：每次调用召回接口或召回测试的汇总情况；按月分区，默认永久保存",
+            "comment": "检索记录：每次调用召回接口、召回测试或门户检索的汇总情况；按月分区，默认永久保存",
             **RETRIEVAL_PARTITIONED,
         },
     )
@@ -291,6 +297,13 @@ class RetrievalLog(Base):
         String(16),
         comment="失败时停在哪一步：resolve 权限与知识库判定，embedding 查询向量化，"
         "vector_store 向量库检索，internal 其他",
+    )
+    source: Mapped[str | None] = mapped_column(
+        String(32), comment="调用来源，如 portal（门户）；召回接口和召回测试为空"
+    )
+    assistant_id: Mapped[str | None] = mapped_column(String(32), comment="门户检索时的助手编号")
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(32), comment="门户检索时的会话编号，可按它从对话追到召回明细"
     )
 
 

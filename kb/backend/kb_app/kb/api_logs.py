@@ -49,6 +49,9 @@ class RetrievalLogOut(BaseModel):
     api_key_name: str | None
     detail_status: str
     failed_stage: str | None
+    source: str | None = None
+    assistant_id: str | None = None
+    conversation_id: str | None = None
 
 
 class RetrievalChunkOut(BaseModel):
@@ -151,6 +154,9 @@ def _log_out(
         "api_key_name": (keys.get(log.api_key_id, "（已删除）") if log.api_key_id else None),
         "detail_status": log.detail_status,
         "failed_stage": log.failed_stage,
+        "source": log.source,
+        "assistant_id": log.assistant_id,
+        "conversation_id": log.conversation_id,
     }
 
 
@@ -166,6 +172,7 @@ def list_retrievals(
     end: datetime | None = None,
     retrieval_id: Annotated[str | None, Query(description="检索编号，精确查找")] = None,
     trace_id: Annotated[str | None, Query(description="调用方的追踪号，精确匹配")] = None,
+    conversation_id: Annotated[str | None, Query(description="门户的会话编号，精确匹配")] = None,
     mine: Annotated[bool, Query(description="只看自己发起的；不要求指定知识库和管理权限")] = False,
     doc_id: Annotated[str | None, Query(description="反查：涉及这个文档的检索")] = None,
     chunk_id: Annotated[str | None, Query(description="反查：涉及这个切片的检索")] = None,
@@ -194,6 +201,8 @@ def list_retrievals(
         query = query.where(RetrievalLog.id == retrieval_id)
     if trace_id:
         query = query.where(RetrievalLog.trace_id == trace_id)
+    if conversation_id:
+        query = query.where(RetrievalLog.conversation_id == conversation_id)
     if doc_id or chunk_id:
         hit = select(RetrievalLogHit.retrieval_id).where(
             RetrievalLogHit.retrieval_id == RetrievalLog.id,

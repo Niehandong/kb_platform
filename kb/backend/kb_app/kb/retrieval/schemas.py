@@ -117,6 +117,33 @@ class SearchIn(BaseModel):
         return None if value is None else list(dict.fromkeys(value))
 
 
+class UserSearchIn(BaseModel):
+    """用户凭证检索的请求（设计文档 25.5 节）：门户的助手用用户本人的登录凭证在指定的知识库里检索。"""
+
+    query: str = Field(min_length=1, max_length=2000, description="查询文本")
+    kb_ids: list[str] = Field(
+        min_length=1,
+        max_length=MAX_KBS,
+        description="要检索的知识库，1 到 20 个。没有只读权限或不存在的会被剔除并在 skipped 中说明，不报错；"
+        "一个可查的都没有时返回 403 KB_FORBIDDEN",
+    )
+    source: str | None = Field(
+        default=None, max_length=32, pattern=r"^[a-z][a-z0-9_-]*$", description="调用来源，如 portal"
+    )
+    assistant_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description="门户的助手编号")
+    conversation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description="门户的会话编号")
+
+    @field_validator("query")
+    @classmethod
+    def _check_query(cls, value: str) -> str:
+        return _clean_query(value)
+
+    @field_validator("kb_ids")
+    @classmethod
+    def _unique(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
+
+
 class MatchedChild(BaseModel):
     chunk_id: str
     seq: int = Field(description="子段在所属父段内的序号")
@@ -160,7 +187,8 @@ class SearchOut(BaseModel):
     results: list[SearchHit]
     kb_ids: list[str] = Field(default_factory=list, description="实际检索了哪些知识库")
     skipped: list[SkippedKb] = Field(
-        default_factory=list, description="未指定知识库时，因暂时不能检索而跳过的知识库及原因"
+        default_factory=list,
+        description="未指定知识库时（或门户检索时）跳过的知识库及原因：暂时不能检索、不存在或没有权限",
     )
     warnings: list[str] = Field(
         default_factory=list, description="不影响返回结果的问题，例如重排序模型暂时不可用、本次没有重排序"
