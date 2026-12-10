@@ -113,12 +113,17 @@ python3 -m venv .venv
 cd deploy && cp .env.example .env          # 填写密码
 docker compose up -d postgres redis minio etcd milvus
 
-# 3. 接口进程与任务进程
-cd ../backend && cp .env.example .env      # 密码与 deploy/.env 保持一致，填写向量模型的密钥
+# 3. 认证服务（先启动；其他服务都依赖它）
+cd ../auth/backend && cp .env.example .env # 密码与 deploy/.env 保持一致
 ./manage.sh migrate
 ./manage.sh start
 
-# 4. 管理界面
+# 4. 知识库服务与任务进程
+cd ../../kb/backend && cp .env.example .env # 密码与 deploy/.env 保持一致，填写向量模型的密钥
+./manage.sh migrate
+./manage.sh start
+
+# 5. 管理界面
 cd ../frontend
 npm install                                # 只需一次
 npm run dev                                # http://127.0.0.1:8220
@@ -126,27 +131,33 @@ npm run dev                                # http://127.0.0.1:8220
 
 | 命令 | 作用 |
 |---|---|
-| `./manage.sh start\|stop\|restart\|status [auth\|api\|worker]` | 启停认证服务（8211）、知识库服务（8210）和任务进程，不写进程名表示全部操作 |
-| `./manage.sh migrate` | 执行数据库迁移 |
+| `auth/backend/manage.sh start\|stop\|restart\|status` | 启停认证服务（8211） |
+| `kb/backend/manage.sh start\|stop\|restart\|status [api\|worker]` | 启停知识库服务（8210）和任务进程，不写进程名表示两个都操作 |
+| `./manage.sh migrate` | 执行本服务的数据库迁移（每个服务一套迁移、各自的版本表） |
 | `KB_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
 
-- 首次启动认证服务时创建 `admin`，初始密码在 `backend/run/initial_admin_password`。
+- 每个服务的 `backend/main.py` 是启动入口：`python main.py` 或 `uvicorn main:app`。
+- 各服务读同一个签名密钥文件，默认是仓库根目录的 `run/secret_key`，由认证服务首次启动时生成。
+- 首次启动认证服务时创建 `admin`，初始密码在仓库根目录的 `run/initial_admin_password`。
 - 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，其余 `/api`、`/open` 请求转给 8210。
 - 接口文档：知识库服务 `http://127.0.0.1:8210/api/v1/docs`，认证服务 `http://127.0.0.1:8211/api/v1/auth/docs`
-- 日志在 `backend/logs/auth/app.log`、`backend/logs/api/app.log` 和 `backend/logs/worker/app.log`。
-- 修改数据表后生成迁移：在 `backend` 目录执行 `../.venv/bin/alembic revision --autogenerate -m "说明"`。表和字段都必须写注释。
+- 日志在 `auth/backend/logs/auth/app.log`、`kb/backend/logs/api/app.log` 和 `kb/backend/logs/worker/app.log`。
+- 修改数据表后生成迁移：在对应服务的 `backend` 目录执行 `PYTHONPATH=. ../../.venv/bin/alembic revision --autogenerate -m "说明"`。表和字段都必须写注释。
+- 从拆分服务之前的版本升级：先用旧版本把数据库升到最后一版，再启动新版本；新版本的基线迁移发现表已存在时只登记版本，不改数据。
 
 注意：本机开发用的进程和一键部署的容器不要同时运行。它们连的是同一套数据库和任务队列，同时运行会互相抢任务。
 
 ## 目录
 
 ```
-backend/     接口进程与任务进程（FastAPI、RQ）
-  app/registry.py  模块注册表
-  app/auth/        认证模块      app/kb/  知识库模块（入库 ingest/、检索 retrieval/）
-  app/common、audit、modelhub、ops   平台公共部分
-frontend/    管理界面（React、Ant Design）
-  src/modules/     各模块的页面与菜单     src/platform/  外壳、登录、模型、日志、系统状态
-deploy/      一键部署：docker-compose.yaml、.env.example、nginx 配置
+auth/        认证服务：登录、账号、分组、密钥、授权、权限判定
+  backend/   main.py 入口，auth_app/ 代码，migrations/ 迁移，manage.sh，Dockerfile
+kb/          知识库服务
+  backend/   main.py 入口，worker.py 任务进程，kb_app/ 代码（kb/ 知识库模块，modelhub、ops、audit、common、authclient）
+  frontend/  管理界面（React、Ant Design）
+deploy/      一键部署：docker-compose.yaml、.env.example、nginx 配置与镜像
 docs/        设计文档、召回接口使用说明
+requirements.txt  三个服务共用的依赖（根目录一个 .venv）
 ```
+
+各服务之间不导入对方的代码，只通过 HTTP 接口调用；公共代码（数据库、日志、错误、内部凭证）每个服务各有一份。见设计文档第 24 章。

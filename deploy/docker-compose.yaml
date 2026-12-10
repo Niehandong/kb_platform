@@ -2,9 +2,9 @@
 #   cp .env.example .env   # 按注释修改
 #   docker compose up -d
 #
-# 应用分为认证服务（auth）、知识库服务（kb）和知识库任务进程（worker），见设计文档第 20 章。
+# 应用分为认证服务（auth）、知识库服务（kb）和知识库任务进程（worker），各自一个文件夹、一个镜像，见设计文档第 24 章。
 #
-# 只起基础组件（本机开发，服务用 backend/manage.sh 启动）：
+# 只起基础组件（本机开发，服务用各自 backend/manage.sh 启动）：
 #   docker compose up -d postgres redis minio etcd milvus
 #
 # 使用外部已有的组件：从 .env 的 COMPOSE_PROFILES 中去掉对应名字，并填写它的地址。
@@ -18,31 +18,41 @@ x-logging: &logging
     max-size: "20m"
     max-file: "3"
 
+# 三个应用服务共用的设置
 x-app: &app
-  image: kb_platform-app:latest
   logging: *logging
+  restart: unless-stopped
+
+# 各服务都要用到的环境变量：日志、数据库、Redis、签名密钥
+x-env-common: &env-common
+  API_HOST: 0.0.0.0
+  LOG_DIR: /srv/logs
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  DB_HOST: ${DB_HOST:-postgres}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_USER: ${DB_USER:-kb_platform}
+  DB_PASSWORD: ${DB_PASSWORD:?请在 .env 中设置 DB_PASSWORD}
+  DB_NAME: ${DB_NAME:-kb_platform}
+  REDIS_HOST: ${REDIS_HOST:-redis}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}
+  SECRET_KEY_FILE: /srv/secrets/secret_key
+
+# 知识库服务和它的任务进程
+x-kb: &kb
+  <<: *app
+  image: kb_platform-kb:latest
   build:
     context: ..
-    dockerfile: backend/Dockerfile
+    dockerfile: kb/backend/Dockerfile
     args:
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-  restart: unless-stopped
   environment:
-    API_HOST: 0.0.0.0
+    <<: *env-common
     API_PORT: 8000
-    LOG_DIR: /srv/logs
-    LOG_LEVEL: ${LOG_LEVEL:-INFO}
     MODULES: ${MODULES:-kb}
     # 知识库服务通过认证服务校验凭证和权限；认证服务只在容器网络内可见
     AUTH_URL: http://auth:8000
-    DB_HOST: ${DB_HOST:-postgres}
-    DB_PORT: ${DB_PORT:-5432}
-    DB_USER: ${DB_USER:-kb_platform}
-    DB_PASSWORD: ${DB_PASSWORD:?请在 .env 中设置 DB_PASSWORD}
-    DB_NAME: ${DB_NAME:-kb_platform}
-    REDIS_HOST: ${REDIS_HOST:-redis}
-    REDIS_PORT: ${REDIS_PORT:-6379}
-    REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}
     MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
     MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?请在 .env 中设置 MINIO_ACCESS_KEY}
     MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?请在 .env 中设置 MINIO_SECRET_KEY}
@@ -56,22 +66,10 @@ x-app: &app
     EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
     EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
     RETRIEVAL_LOG_KEEP_DAYS: ${RETRIEVAL_LOG_KEEP_DAYS:-}
-    SECRET_KEY_FILE: /srv/secrets/secret_key
-    TOKEN_EXPIRE_HOURS: ${TOKEN_EXPIRE_HOURS:-12}
     UPLOAD_MAX_SIZE_MB: ${UPLOAD_MAX_SIZE_MB:-50}
-  depends_on:
-    postgres:
-      condition: service_healthy
-      required: false
-    redis:
-      condition: service_healthy
-      required: false
-    minio:
-      condition: service_healthy
-      required: false
-    milvus:
-      condition: service_healthy
-      required: false
+  volumes:
+    - ./volumes/logs:/srv/logs
+    - ./volumes/secrets:/srv/secrets
 
 services:
   # 统一入口：管理界面的静态文件已打包在镜像里；接口请求按路径转给认证服务或知识库服务，不转发 /internal/
@@ -80,7 +78,7 @@ services:
     image: kb_platform-web:latest
     build:
       context: ..
-      dockerfile: frontend/Dockerfile
+      dockerfile: deploy/nginx/Dockerfile
       args:
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
     restart: unless-stopped
@@ -94,10 +92,28 @@ services:
       kb:
         condition: service_healthy
 
-  # 认证服务：登录、账号、分组、密钥、授权和权限判定。启动前先执行数据库迁移（各服务共用一套迁移）
+  # 认证服务：登录、账号、分组、密钥、授权和权限判定。启动前先执行自己的数据库迁移
   auth:
     <<: *app
-    command: sh -c "alembic upgrade head && uvicorn app.auth_main:app --host 0.0.0.0 --port 8000"
+    image: kb_platform-auth:latest
+    build:
+      context: ..
+      dockerfile: auth/backend/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    environment:
+      <<: *env-common
+      AUTH_PORT: 8000
+      MODULES: ${MODULES:-kb}
+      TOKEN_EXPIRE_HOURS: ${TOKEN_EXPIRE_HOURS:-12}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/auth/health', timeout=5)"]
       interval: 10s
@@ -108,10 +124,10 @@ services:
       - ./volumes/logs:/srv/logs
       - ./volumes/secrets:/srv/secrets
 
-  # 知识库服务：知识库、文档、检索、模型连接、系统状态。每个请求先交给认证服务鉴权
+  # 知识库服务：知识库、文档、检索、模型连接、系统状态。每个请求先交给认证服务鉴权。启动前先执行自己的数据库迁移
   kb:
-    <<: *app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    <<: *kb
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
     depends_on:
       auth:
         condition: service_healthy
@@ -133,14 +149,14 @@ services:
       timeout: 8s
       retries: 12
       start_period: 20s
-    volumes:
-      - ./volumes/logs:/srv/logs
-      - ./volumes/secrets:/srv/secrets
 
   # 知识库的后台任务进程（入库、重建索引、删除）
   worker:
-    <<: *app
+    <<: *kb
     command: python worker.py
+    depends_on:
+      kb:
+        condition: service_healthy
     # 任务进程卡死或与 Redis 断开时标记为不健康
     healthcheck:
       test: ["CMD", "python", "worker.py", "--check"]
@@ -148,9 +164,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    volumes:
-      - ./volumes/logs:/srv/logs
-      - ./volumes/secrets:/srv/secrets
 
   postgres:
     logging: *logging
