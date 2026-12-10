@@ -6,7 +6,7 @@
 
 from collections.abc import Iterable
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from auth_app.auth.models import (
@@ -19,6 +19,7 @@ from auth_app.auth.models import (
     ResourceGrant,
     UserGroup,
 )
+from auth_app.common.db import deleted_values, mark_deleted
 from auth_app.common.errors import AppError
 
 
@@ -146,13 +147,18 @@ def remove_grant(db: Session, grant: ResourceGrant) -> None:
     """取消授权。不提交。"""
     if grant.level == LEVEL_MANAGE:
         _ensure_manager_remains(db, grant)
-    db.delete(grant)
+    mark_deleted(grant)
+    db.flush()
 
 
 def forget_subject(db: Session, subject_type: str, subject_id: str) -> int:
-    """分组被删除时调用：清掉授给它的所有授权，返回清掉的条数。不提交。"""
+    """分组被删除时调用：授给它的所有授权标记删除，返回条数。不提交。"""
     return db.execute(
-        delete(ResourceGrant).where(
-            ResourceGrant.subject_type == subject_type, ResourceGrant.subject_id == subject_id
+        update(ResourceGrant)
+        .where(
+            ResourceGrant.subject_type == subject_type,
+            ResourceGrant.subject_id == subject_id,
+            ResourceGrant.deleted_at.is_(None),
         )
+        .values(**deleted_values())
     ).rowcount

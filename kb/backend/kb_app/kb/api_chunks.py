@@ -14,12 +14,12 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from kb_app.audit.service import log_operation
 from kb_app.authclient import LEVEL_EDIT, Account, CurrentAccount, Db
-from kb_app.common.db import new_id
+from kb_app.common.db import deleted_values, new_id
 from kb_app.common.errors import AppError
 from kb_app.kb.api_documents import chunk_out, get_document
 from kb_app.kb.ingest import vector_store
@@ -338,7 +338,7 @@ def create_chunk(doc_id: str, body: ChunkCreateIn, account: CurrentAccount, db: 
 
 @router.delete(
     "/chunks/{chunk_id}",
-    summary="删除切片，不可恢复",
+    summary="删除切片：标记删除，向量库中的数据移除；界面上不能恢复",
     description="删除父段时连同子段一起删除。文档的最后一个切片（父段）、父段的最后一个子段不能删。",
 )
 def delete_chunk(chunk_id: str, account: CurrentAccount, db: Db) -> dict:
@@ -364,7 +364,11 @@ def delete_chunk(chunk_id: str, account: CurrentAccount, db: Db) -> dict:
         chunk.parent_id,
         chunk.kind,
     )
-    db.execute(delete(Chunk).where(or_(Chunk.id == chunk.id, Chunk.parent_id == chunk.id)))
+    db.execute(
+        update(Chunk)
+        .where(or_(Chunk.id == chunk.id, Chunk.parent_id == chunk.id), Chunk.deleted_at.is_(None))
+        .values(**deleted_values())
+    )
     db.flush()
     db.expire_all()
     moved = _shift(db, doc, generation, parent_id, removed_seq + 1, -1)

@@ -7,11 +7,11 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from auth_app.common.db import Base, TimestampMixin, new_id
+from auth_app.common.db import NOT_DELETED, Base, SoftDeleteMixin, TimestampMixin, new_id
 
 ACCOUNT_PERSON = "person"
 ACCOUNT_SERVICE = "service"
@@ -92,66 +92,98 @@ class ApiKey(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(32), comment="创建者账号")
 
 
-class ApiKeyScope(Base):
+class CreatedAtMixin:
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), comment="创建时间"
+    )
+
+
+class ApiKeyScope(Base, CreatedAtMixin, SoftDeleteMixin):
     __tablename__ = "api_key_scope"
     __table_args__ = (
         Index("ix_api_key_scope_resource", "resource_type", "resource_id"),
+        Index("ix_api_key_scope_key_id", "key_id"),
+        Index(
+            "uq_api_key_scope_active",
+            "key_id",
+            "resource_type",
+            "resource_id",
+            unique=True,
+            postgresql_where=NOT_DELETED,
+        ),
         {"comment": "密钥限定的资源：限定了范围的密钥只能访问这里列出的资源（还要所属账号本身有权限）"},
     )
 
-    key_id: Mapped[str] = mapped_column(
-        ForeignKey("api_key.id", ondelete="CASCADE"), primary_key=True, comment="密钥"
-    )
-    resource_type: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源类型，如 kb 知识库")
-    resource_id: Mapped[str] = mapped_column(String(32), primary_key=True, comment="资源编号")
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
+    key_id: Mapped[str] = mapped_column(ForeignKey("api_key.id", ondelete="CASCADE"), comment="密钥")
+    resource_type: Mapped[str] = mapped_column(String(32), comment="资源类型，如 kb 知识库")
+    resource_id: Mapped[str] = mapped_column(String(32), comment="资源编号")
 
 
-class AccountCapability(Base):
+class AccountCapability(Base, CreatedAtMixin, SoftDeleteMixin):
     __tablename__ = "account_capability"
-    __table_args__ = {"comment": "账号能力：管理员对某个账号单独设置的能力开关；没有记录时取模块声明的默认值"}
+    __table_args__ = (
+        Index("ix_account_capability_account_id", "account_id"),
+        Index(
+            "uq_account_capability_active",
+            "account_id",
+            "capability",
+            unique=True,
+            postgresql_where=NOT_DELETED,
+        ),
+        {"comment": "账号能力：管理员对某个账号单独设置的能力开关；没有记录时取模块声明的默认值"},
+    )
 
-    account_id: Mapped[str] = mapped_column(
-        ForeignKey("account.id", ondelete="CASCADE"), primary_key=True, comment="账号"
-    )
-    capability: Mapped[str] = mapped_column(
-        String(64), primary_key=True, comment="能力代码，如 kb.create 创建知识库"
-    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
+    account_id: Mapped[str] = mapped_column(ForeignKey("account.id", ondelete="CASCADE"), comment="账号")
+    capability: Mapped[str] = mapped_column(String(64), comment="能力代码，如 kb.create 创建知识库")
     allowed: Mapped[bool] = mapped_column(Boolean, comment="是否允许")
 
 
-class UserGroup(Base, TimestampMixin):
+class UserGroup(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "user_group"
-    __table_args__ = {"comment": "分组：一批账号的集合，只用于批量授权，本身不带角色"}
+    __table_args__ = (
+        Index("uq_user_group_name_active", "name", unique=True, postgresql_where=NOT_DELETED),
+        {"comment": "分组：一批账号的集合，只用于批量授权，本身不带角色"},
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
-    name: Mapped[str] = mapped_column(String(64), unique=True, comment="分组名称")
+    name: Mapped[str] = mapped_column(String(64), comment="分组名称；只在未删除的分组中唯一")
     description: Mapped[str] = mapped_column(Text, default="", comment="分组说明")
 
 
-class GroupMember(Base):
+class GroupMember(Base, CreatedAtMixin, SoftDeleteMixin):
     __tablename__ = "group_member"
     __table_args__ = (
         Index("ix_group_member_account_id", "account_id"),
+        Index("uq_group_member_active", "group_id", "account_id", unique=True, postgresql_where=NOT_DELETED),
         {"comment": "分组成员：账号属于分组"},
     )
 
-    group_id: Mapped[str] = mapped_column(
-        ForeignKey("user_group.id", ondelete="CASCADE"), primary_key=True, comment="分组"
-    )
-    account_id: Mapped[str] = mapped_column(ForeignKey("account.id"), primary_key=True, comment="账号")
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
+    group_id: Mapped[str] = mapped_column(ForeignKey("user_group.id", ondelete="CASCADE"), comment="分组")
+    account_id: Mapped[str] = mapped_column(ForeignKey("account.id"), comment="账号")
 
 
-class ResourceGrant(Base, TimestampMixin):
+class ResourceGrant(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "resource_grant"
     __table_args__ = (
-        UniqueConstraint("resource_type", "resource_id", "subject_type", "subject_id"),
+        Index(
+            "uq_resource_grant_active",
+            "resource_type",
+            "resource_id",
+            "subject_type",
+            "subject_id",
+            unique=True,
+            postgresql_where=NOT_DELETED,
+        ),
         Index("ix_resource_grant_subject", "subject_type", "subject_id"),
         {"comment": "资源授权：在某个资源（如知识库）上授给分组或账号一个权限档位"},
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
     resource_type: Mapped[str] = mapped_column(String(32), comment="资源类型，如 kb 知识库")
-    resource_id: Mapped[str] = mapped_column(String(32), comment="资源编号；资源删除时由所属模块清掉对应授权")
+    resource_id: Mapped[str] = mapped_column(String(32), comment="资源编号；资源删除时对应授权一并标记删除")
     subject_type: Mapped[str] = mapped_column(String(16), comment="授权对象类型：group 分组，account 账号")
     subject_id: Mapped[str] = mapped_column(String(32), comment="分组或账号的主键")
     level: Mapped[str] = mapped_column(String(16), comment="权限档位：read 只读，edit 编辑，manage 管理")
@@ -176,7 +208,7 @@ class AuthModule(Base, TimestampMixin):
     )
 
 
-class AuthResource(Base, TimestampMixin):
+class AuthResource(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "auth_resource"
     __table_args__ = {
         "comment": "业务服务登记的资源（如知识库）：认证服务据此判定权限、显示名称（设计文档 20.4 节）"

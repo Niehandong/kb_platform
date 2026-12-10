@@ -19,7 +19,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from kb_app.common.db import Base, TimestampMixin, new_id
+from kb_app.common.db import Base, SoftDeleteMixin, TimestampMixin, new_id
 
 # 知识库召回数量的默认值（设计文档第 18 章）
 DEFAULT_RECALL_TOP_K = 30
@@ -32,7 +32,7 @@ KB_REBUILDING = "rebuilding"
 KB_DELETING = "deleting"
 
 
-class KnowledgeBase(Base, TimestampMixin):
+class KnowledgeBase(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "knowledge_base"
     __table_args__ = (
         CheckConstraint(
@@ -111,7 +111,7 @@ KIND_PARENT = "parent"  # 父段：只在 PG，不进 Milvus
 KIND_CHILD = "child"  # 子段：进 Milvus，用于匹配
 
 
-class Document(Base, TimestampMixin):
+class Document(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "document"
     __table_args__ = (
         Index("ix_document_kb_id_created_at", "kb_id", "created_at"),
@@ -164,7 +164,7 @@ class Document(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(32), comment="上传者账号")
 
 
-class Chunk(Base, TimestampMixin):
+class Chunk(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "chunk"
     __table_args__ = (
         Index("ix_chunk_doc_id_generation_seq", "doc_id", "generation", "seq"),

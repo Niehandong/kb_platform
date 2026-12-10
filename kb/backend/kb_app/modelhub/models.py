@@ -2,10 +2,10 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from kb_app.common.db import Base, TimestampMixin, new_id
+from kb_app.common.db import NOT_DELETED, Base, SoftDeleteMixin, TimestampMixin, new_id
 
 MODEL_AVAILABLE = "available"
 MODEL_OFFLINE = "offline"
@@ -15,14 +15,15 @@ TYPE_RERANK = "rerank"
 MODEL_TYPES = (TYPE_EMBEDDING, TYPE_RERANK)
 
 
-class ModelProvider(Base, TimestampMixin):
+class ModelProvider(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "model_provider"
-    __table_args__ = {
-        "comment": "模型连接：一个 OpenAI 兼容接口的地址和密钥，平台从这里读取模型列表、调用模型"
-    }
+    __table_args__ = (
+        Index("uq_model_provider_name_active", "name", unique=True, postgresql_where=NOT_DELETED),
+        {"comment": "模型连接：一个 OpenAI 兼容接口的地址和密钥，平台从这里读取模型列表、调用模型"},
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id, comment="主键")
-    name: Mapped[str] = mapped_column(String(64), unique=True, comment="连接名称，由管理员填写")
+    name: Mapped[str] = mapped_column(String(64), comment="连接名称，由管理员填写；只在未删除的连接中唯一")
     base_url: Mapped[str] = mapped_column(
         String(255), comment="接口地址，到 /v1 为止，例如 https://aigate.example.com/v1"
     )
@@ -40,10 +41,10 @@ class ModelProvider(Base, TimestampMixin):
     created_by: Mapped[str] = mapped_column(String(32), comment="创建者账号")
 
 
-class ProviderModel(Base, TimestampMixin):
+class ProviderModel(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "provider_model"
     __table_args__ = (
-        UniqueConstraint("provider_id", "name"),
+        Index("uq_provider_model_active", "provider_id", "name", unique=True, postgresql_where=NOT_DELETED),
         {
             "comment": "连接下的模型：管理员从连接的模型列表中选择添加，分 embedding（向量）和 rerank（重排序）两类"
         },

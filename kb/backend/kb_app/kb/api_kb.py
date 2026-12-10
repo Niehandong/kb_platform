@@ -257,7 +257,7 @@ def update_kb(kb_id: str, body: KbUpdateIn, account: CurrentAccount, db: Db) -> 
     return _out(db, kb, level, _document_count(db, kb.id))
 
 
-@router.delete("/knowledge-bases/{kb_id}", summary="删除知识库及其全部文档、切片和原始文件，不可恢复")
+@router.delete("/knowledge-bases/{kb_id}", summary="删除知识库：知识库、文档、切片标记删除，原始文件保留，向量库中的数据移除；界面上不能恢复")
 def delete_kb(
     kb_id: str,
     account: CurrentAccount,

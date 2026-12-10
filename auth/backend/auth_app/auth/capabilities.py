@@ -4,12 +4,13 @@
 个人账号取管理员设置的值，没有设置过时取模块声明的默认值。
 """
 
-from sqlalchemy import delete, select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from auth_app.auth import modules
 from auth_app.auth.models import ACCOUNT_PERSON, Account, AccountCapability
 from auth_app.auth.schemas import AccountOut
+from auth_app.common.db import deleted_values
 from auth_app.common.errors import AppError
 
 
@@ -39,7 +40,7 @@ def require_capability(db: Session, account: Account, code: str, message: str) -
 
 
 def set_capabilities(db: Session, account: Account, values: dict[str, bool]) -> dict[str, bool]:
-    """设置个人账号的能力，只改给出的这些；与默认值相同时删掉记录。返回实际改动。不提交。"""
+    """设置个人账号的能力，只改给出的这些：旧记录标记删除，与默认值不同时再新增一条。返回实际改动。不提交。"""
     declared = {c.code: c for c in modules.capabilities(db)}
     unknown = [code for code in values if code not in declared]
     if unknown:
@@ -48,9 +49,13 @@ def set_capabilities(db: Session, account: Account, values: dict[str, bool]) -> 
     changed: dict[str, bool] = {}
     for code, allowed in values.items():
         db.execute(
-            delete(AccountCapability).where(
-                AccountCapability.account_id == account.id, AccountCapability.capability == code
+            update(AccountCapability)
+            .where(
+                AccountCapability.account_id == account.id,
+                AccountCapability.capability == code,
+                AccountCapability.deleted_at.is_(None),
             )
+            .values(**deleted_values())
         )
         if allowed != declared[code].default_for_person:
             db.add(AccountCapability(account_id=account.id, capability=code, allowed=allowed))

@@ -7,13 +7,13 @@ from pathlib import PurePath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from kb_app.audit.service import log_operation
 from kb_app.authclient import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, Account, CurrentAccount, Db
 from kb_app.common.clients import enqueue
-from kb_app.common.db import new_id
+from kb_app.common.db import deleted_values, mark_deleted, new_id
 from kb_app.common.errors import AppError
 from kb_app.config import get_settings
 from kb_app.kb.api_kb import chunk_config_for, get_kb
@@ -499,7 +499,6 @@ def cancel_replace(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
     if doc.generation == 0:
         raise AppError(409, "INVALID_STATUS", "这份文档还没有入库过，没有可以回到的版本；不需要它请直接删除")
     require_status(doc, (DOC_PENDING_CONFIRM, DOC_FAILED), "取消")
-    pending_key = doc.pending_storage_key
     db.execute(delete(Chunk).where(Chunk.doc_id == doc.id, Chunk.generation == doc.generation + 1))
     doc.pending_storage_key = None
     doc.pending_info = None
@@ -521,11 +520,7 @@ def cancel_replace(doc_id: str, account: CurrentAccount, db: Db) -> DocumentOut:
         db, account.id, "doc.cancel_replace", "document", doc.id, kb_id=kb.id, detail={"name": doc.name}
     )
     db.commit()
-    if pending_key:
-        try:
-            storage.remove_file(pending_key)
-        except Exception as exc:
-            logger.warning("删除未采用的新文件 %s 失败，不影响使用：%s", pending_key, exc)
+    # 未采用的新文件保留（逻辑删除，设计文档 24.3 节）
     return doc_out(db, doc)
 
 
@@ -581,7 +576,7 @@ def update_document(doc_id: str, body: DocumentUpdateIn, account: CurrentAccount
     return doc_out(db, doc)
 
 
-@router.delete("/documents/{doc_id}", summary="删除文档及其切片和原始文件，不可恢复")
+@router.delete("/documents/{doc_id}", summary="删除文档：文档和切片标记删除，原始文件保留，向量库中的数据移除；界面上不能恢复")
 def delete_document(
     doc_id: str,
     account: CurrentAccount,
@@ -598,7 +593,10 @@ def delete_document(
     except Exception as exc:
         logger.exception("从向量库删除文档失败")
         raise AppError(503, "VECTOR_STORE_UNAVAILABLE", "向量库暂时不可用，文档未删除") from exc
-    chunks = db.execute(delete(Chunk).where(Chunk.doc_id == doc.id)).rowcount
+    # 逻辑删除（设计文档 24.3 节）：切片和文档只标记删除，原始文件保留；向量已从 Milvus 移除
+    chunks = db.execute(
+        update(Chunk).where(Chunk.doc_id == doc.id, Chunk.deleted_at.is_(None)).values(**deleted_values())
+    ).rowcount
     log_operation(
         db,
         account.id,
@@ -620,13 +618,8 @@ def delete_document(
             kb_id=kb.id,
             detail={"name": doc.name, "rows": purged},
         )
-    db.delete(doc)
+    mark_deleted(doc)
     db.commit()
-    try:
-        storage.remove_prefix(f"kb/{kb.id}/{doc.id}/")
-    except Exception as exc:
-        # 文件残留不影响检索结果，只占空间；记录下来即可
-        logger.warning("删除文档 %s 的原始文件失败：%s", doc.id, exc)
     result: dict = {"removed_chunks": chunks}
     if purged is not None:
         result["purged_retrieval_rows"] = purged

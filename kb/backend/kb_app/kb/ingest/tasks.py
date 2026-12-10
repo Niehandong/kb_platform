@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select, update
 from kb_app import authclient as auth
 from kb_app.audit.service import log_operation
 from kb_app.common.clients import enqueue
-from kb_app.common.db import SessionLocal, new_id
+from kb_app.common.db import SessionLocal, deleted_values, mark_deleted, new_id
 from kb_app.kb.ingest import storage, vector_store
 from kb_app.kb.ingest.chunking import ChunkConfig, ChunkingError, Draft, chunk_text
 from kb_app.kb.ingest.parsers import ParseError, parse_file
@@ -210,7 +210,6 @@ def _embed_document(doc_id: str) -> None:
             vector_store.delete_chunks(kb.collection_name, old_ids)
             db.execute(delete(Chunk).where(Chunk.id.in_(old_ids)))
         db.execute(update(Chunk).where(Chunk.id.in_(new_ids)).values(sync_status=SYNC_SYNCED))
-        old_key = doc.storage_key if doc.pending_storage_key else None
         if doc.pending_storage_key:
             doc.storage_key, doc.pending_storage_key = doc.pending_storage_key, None
         if doc.pending_info:
@@ -225,15 +224,12 @@ def _embed_document(doc_id: str) -> None:
         doc.error_message = None
         db.commit()
         logger.info("文档 %s 入库完成，切片 %s 个（含子段）", doc_id, len(chunks))
-    if old_key:
-        try:
-            storage.remove_file(old_key)
-        except Exception as exc:
-            logger.warning("删除旧文件 %s 失败，不影响使用：%s", old_key, exc)
+    # 被替换的旧版本原始文件保留（逻辑删除，设计文档 24.3 节）；路径里带版本号，不会被覆盖
 
 
 def delete_knowledge_base(kb_id: str, purge_by: str | None = None) -> None:
-    """删除知识库的全部数据：Milvus 集合、原始文件、切片、文档、授权、知识库本身。
+    """删除知识库：Milvus 集合整个移除；知识库、文档、切片标记删除，原始文件保留（逻辑删除，设计文档 24.3 节）；
+    认证服务里的资源登记和授权同样标记删除。
 
     purge_by 是要求彻底清除检索记录摘要的账号；为空时检索记录不动，详情页显示「文档已删除」。
     """
@@ -245,10 +241,13 @@ def delete_knowledge_base(kb_id: str, purge_by: str | None = None) -> None:
         # 由中断恢复重新执行
         auth.forget_resource(RESOURCE_TYPE, kb_id)
         vector_store.drop_collection(kb.collection_name)
-        removed_files = storage.remove_prefix(f"kb/{kb_id}/")
         documents = db.scalar(select(func.count()).select_from(Document).where(Document.kb_id == kb_id))
-        db.execute(delete(Chunk).where(Chunk.kb_id == kb_id))
-        db.execute(delete(Document).where(Document.kb_id == kb_id))
+        for model in (Chunk, Document):
+            db.execute(
+                update(model)
+                .where(model.kb_id == kb_id, model.deleted_at.is_(None))
+                .values(**deleted_values())
+            )
         if purge_by:
             purged = purge_snippets(db, kb_id=kb_id)
             log_operation(
@@ -260,9 +259,9 @@ def delete_knowledge_base(kb_id: str, purge_by: str | None = None) -> None:
                 kb_id=kb_id,
                 detail={"name": kb.name, "rows": purged},
             )
-        db.delete(kb)
+        mark_deleted(kb)
         db.commit()
-        logger.info("知识库 %s 已删除：文档 %s 个，文件 %s 个", kb_id, documents, removed_files)
+        logger.info("知识库 %s 已删除：文档 %s 个", kb_id, documents)
 
 
 def rebuild_knowledge_base(kb_id: str) -> None:

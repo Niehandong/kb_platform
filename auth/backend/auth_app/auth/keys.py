@@ -7,7 +7,7 @@ import logging
 import time
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from auth_app.audit.service import log_operation
@@ -17,6 +17,7 @@ from auth_app.auth.schemas import KeyCreateIn, KeyCreateOut, KeyOut, KeySecretOu
 from auth_app.auth.security import generate_api_key
 from auth_app.common import crypto
 from auth_app.common.clients import get_redis
+from auth_app.common.db import deleted_values
 from auth_app.common.errors import AppError
 
 logger = logging.getLogger(__name__)
@@ -121,7 +122,11 @@ def _check_scope(db: Session, owner: Account, scopes: Scopes) -> Scopes:
 
 
 def _set_scope(db: Session, key: ApiKey, scopes: Scopes | None) -> None:
-    db.execute(delete(ApiKeyScope).where(ApiKeyScope.key_id == key.id))
+    db.execute(
+        update(ApiKeyScope)
+        .where(ApiKeyScope.key_id == key.id, ApiKeyScope.deleted_at.is_(None))
+        .values(**deleted_values())
+    )
     key.scope_restricted = scopes is not None
     for resource_type, ids in (scopes or {}).items():
         for resource_id in ids:

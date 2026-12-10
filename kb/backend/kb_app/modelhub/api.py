@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from kb_app.audit.service import log_operation
 from kb_app.authclient import AdminAccount, CurrentAccount, Db
+from kb_app.common.db import mark_deleted
 from kb_app.common.errors import AppError
 from kb_app.modelhub import crypto, service
 from kb_app.modelhub.embedding import EmbeddingError
@@ -208,9 +209,7 @@ def delete_provider(provider_id: str, admin: AdminAccount, db: Db) -> dict:
             "PROVIDER_IN_USE",
             f"有 {in_use} 个知识库在用这个连接下的模型，请先给它们更换模型，或改为停用连接",
         )
-    for model in db.scalars(select(ProviderModel).where(ProviderModel.provider_id == provider.id)):
-        db.delete(model)
-    db.delete(provider)
+    mark_deleted(*db.scalars(select(ProviderModel).where(ProviderModel.provider_id == provider.id)), provider)
     log_operation(
         db, admin.id, "model.provider_delete", "model_provider", provider_id, detail={"name": provider.name}
     )
@@ -264,7 +263,7 @@ def delete_model(model_id: str, admin: AdminAccount, db: Db) -> dict:
             409, "MODEL_IN_USE", f"有 {in_use} 个知识库在用这个模型，请先给它们更换模型，或改为停用"
         )
     log_operation(db, admin.id, "model.remove", "provider_model", model.id, detail={"name": model.name})
-    db.delete(model)
+    mark_deleted(model)
     db.flush()
     service._ensure_one_default(db)
     db.commit()

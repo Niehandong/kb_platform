@@ -1,13 +1,14 @@
 """分组管理（平台管理员）：分组的增删改查与成员增减。"""
 
 from fastapi import APIRouter
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select, update
 
 from auth_app.audit.service import log_operation
 from auth_app.auth.deps import AdminAccount, Db
 from auth_app.auth.grants import forget_subject
 from auth_app.auth.models import SUBJECT_GROUP, Account, GroupMember, UserGroup
 from auth_app.auth.schemas import AccountBrief, GroupIn, GroupOut, GroupUpdateIn, MembersIn
+from auth_app.common.db import deleted_values, mark_deleted
 from auth_app.common.errors import AppError
 
 router = APIRouter(tags=["分组管理"])
@@ -87,8 +88,12 @@ def delete_group(group_id: str, admin: AdminAccount, db: Db) -> dict:
     group = _get_group(db, group_id)
     members = _member_count(db, group.id)
     grants = forget_subject(db, SUBJECT_GROUP, group.id)
-    db.execute(delete(GroupMember).where(GroupMember.group_id == group.id))
-    db.delete(group)
+    db.execute(
+        update(GroupMember)
+        .where(GroupMember.group_id == group.id, GroupMember.deleted_at.is_(None))
+        .values(**deleted_values())
+    )
+    mark_deleted(group)
     log_operation(
         db,
         admin.id,
@@ -147,7 +152,13 @@ def add_members(group_id: str, body: MembersIn, admin: AdminAccount, db: Db) -> 
 def remove_member(group_id: str, account_id: str, admin: AdminAccount, db: Db) -> dict:
     group = _get_group(db, group_id)
     removed = db.execute(
-        delete(GroupMember).where(GroupMember.group_id == group.id, GroupMember.account_id == account_id)
+        update(GroupMember)
+        .where(
+            GroupMember.group_id == group.id,
+            GroupMember.account_id == account_id,
+            GroupMember.deleted_at.is_(None),
+        )
+        .values(**deleted_values())
     ).rowcount
     if not removed:
         raise AppError(404, "NOT_FOUND", "该账号不在分组内")
