@@ -69,10 +69,13 @@ class Module:
     job_names: dict[str, str] = field(default_factory=dict)
 
 
+# 由其他服务提供的模块：写在 MODULES 里（认证服务据此启用它们），知识库服务不加载
+OTHER_SERVICES = {"auth", "portal"}
+
+
 def enabled_names() -> list[str]:
     configured = [n.strip() for n in get_settings().MODULES.split(",") if n.strip()]
-    # 认证是独立的服务，写在 MODULES 里也不当作业务模块加载
-    return [n for n in dict.fromkeys(configured) if n != "auth"]
+    return [n for n in dict.fromkeys(configured) if n not in OTHER_SERVICES]
 
 
 @lru_cache

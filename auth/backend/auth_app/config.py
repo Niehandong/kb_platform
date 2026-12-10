@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # 界面上启用的业务模块，逗号分隔。业务服务启动时会向认证服务登记自己；没写在这里的模块，
     # 它的能力开关和资源类型不在界面上显示
-    MODULES: str = "kb"
+    MODULES: str = "kb,portal"
 
     # 日志
     LOG_DIR: str = "logs"

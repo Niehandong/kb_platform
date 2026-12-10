@@ -2,7 +2,8 @@
 #   cp .env.example .env   # 按注释修改
 #   docker compose up -d
 #
-# 应用分为认证服务（auth）、知识库服务（kb）和知识库任务进程（worker），各自一个文件夹、一个镜像，见设计文档第 24 章。
+# 应用分为认证服务（auth）、知识库服务（kb）、知识库任务进程（worker）和门户服务（portal），
+# 各自一个文件夹、一个镜像，见设计文档第 24 章。
 #
 # 只起基础组件（本机开发，服务用各自 backend/manage.sh 启动）：
 #   docker compose up -d postgres redis minio etcd milvus
@@ -18,7 +19,7 @@ x-logging: &logging
     max-size: "20m"
     max-file: "3"
 
-# 三个应用服务共用的设置
+# 各应用服务共用的设置
 x-app: &app
   logging: *logging
   restart: unless-stopped
@@ -50,7 +51,7 @@ x-kb: &kb
   environment:
     <<: *env-common
     API_PORT: 8000
-    MODULES: ${MODULES:-kb}
+    MODULES: ${MODULES:-kb,portal}
     # 知识库服务通过认证服务校验凭证和权限；认证服务只在容器网络内可见
     AUTH_URL: http://auth:8000
     MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
@@ -91,6 +92,8 @@ services:
         condition: service_healthy
       kb:
         condition: service_healthy
+      portal:
+        condition: service_healthy
 
   # 认证服务：登录、账号、分组、密钥、授权和权限判定。启动前先执行自己的数据库迁移
   auth:
@@ -105,7 +108,7 @@ services:
     environment:
       <<: *env-common
       AUTH_PORT: 8000
-      MODULES: ${MODULES:-kb}
+      MODULES: ${MODULES:-kb,portal}
       TOKEN_EXPIRE_HOURS: ${TOKEN_EXPIRE_HOURS:-12}
     depends_on:
       postgres:
@@ -164,6 +167,40 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  # 门户服务（诊断助手）：聊天、会话、助手与对话模型的管理。检索时带着用户的凭证调知识库服务。启动前先执行自己的数据库迁移
+  portal:
+    <<: *app
+    image: kb_platform-portal:latest
+    build:
+      context: ..
+      dockerfile: portal/backend/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    environment:
+      <<: *env-common
+      API_PORT: 8000
+      AUTH_URL: http://auth:8000
+      KB_URL: http://kb:8000
+      CHAT_BASE_URL: ${CHAT_BASE_URL:-}
+      CHAT_API_KEY: ${CHAT_API_KEY:-${EMBEDDING_API_KEY:-}}
+      CHAT_MODELS: ${CHAT_MODELS:-qwen3.8-27b,deepseek-v4-flash,glm-5.3-flash}
+      CHAT_LOCAL_MODELS: ${CHAT_LOCAL_MODELS:-qwen3.8-27b}
+    depends_on:
+      auth:
+        condition: service_healthy
+      kb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/portal/health', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 20s
+    volumes:
+      - ./volumes/logs:/srv/logs
+      - ./volumes/secrets:/srv/secrets
 
   postgres:
     logging: *logging

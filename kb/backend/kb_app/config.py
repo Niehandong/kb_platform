@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     API_PORT: int = 8210
 
     # 启用的业务模块，逗号分隔；认证服务总是启用。目前可选：kb（知识库）
-    MODULES: str = "kb"
+    MODULES: str = "kb,portal"
 
     # 认证服务（设计文档第 20 章）。知识库服务通过它校验凭证和权限；本地开发默认 8211，容器里是 http://auth:8000
     AUTH_URL: str = "http://127.0.0.1:8211"
