@@ -1,6 +1,7 @@
 # 知识库平台
 
-把文档解析、切分、向量化后存入 Milvus，并提供带权限校验的基础召回接口。
+把文档解析、切分、向量化后存入 Milvus，并提供带权限校验的基础召回接口；在此之上是诊断助手门户：
+用户像使用 ChatGPT 一样提问，由助手查阅知识库、给出带出处的回答。
 
 - 设计文档：[docs/design.md](docs/design.md)
 - 给接入应用的开发者：[docs/retrieval-api.md](docs/retrieval-api.md)
@@ -15,7 +16,16 @@ cp .env.example .env      # 按文件内注释修改标有【必改】的项
 docker compose up -d      # 首次会构建镜像，需要几分钟
 ```
 
-启动后访问 `http://服务器地址:8200`：`/kb/` 知识库管理，`/auth/` 认证管理（统一登录页 `/auth/login`）。原来的页面地址会自动跳到新地址。
+启动后访问 `http://服务器地址:8200`：
+
+| 地址 | 界面 |
+|---|---|
+| `/` | 诊断助手（提问、会话） |
+| `/manage/` | 门户管理：助手、对话模型、对话记录、反馈（平台管理员） |
+| `/kb/` | 知识库管理 |
+| `/auth/` | 认证管理：账号、分组、密钥、操作日志；统一登录页 `/auth/login` |
+
+四个界面共用一次登录，顶栏的「切换」可以互相跳转。原来知识库管理的页面地址会自动跳到新地址。
 
 **服务划分**（设计文档第 20 章）：
 
@@ -25,6 +35,7 @@ docker compose up -d      # 首次会构建镜像，需要几分钟
 | `auth` | 认证服务：登录、账号、分组、密钥、授权和权限判定；启动时执行数据库迁移 |
 | `kb` | 知识库服务：知识库、文档、检索、模型连接、系统状态。每个请求先交给认证服务鉴权，通过后才查询 |
 | `worker` | 知识库的后台任务（入库、重建索引、删除） |
+| `portal` | 门户服务：会话、智能体、助手与对话模型的管理。检索时带着用户的凭证调用知识库服务 |
 | `postgres`、`redis`、`minio`、`etcd`、`milvus` | 基础组件 |
 
 调用方只需要访问 8200，地址和拆分前相同。例如召回接口是 `POST /open/v1/retrieval/search`，请求头带 `Authorization: Bearer <密钥>`，请求体只有 `{"query": "问题"}`，查哪些知识库由密钥所属账号的权限决定，用法见 [docs/retrieval-api.md](docs/retrieval-api.md)。
@@ -43,14 +54,15 @@ docker compose up -d      # 首次会构建镜像，需要几分钟
 
 ```bash
 docker compose ps                    # 查看各组件状态
-docker compose logs -f auth kb worker   # 查看认证服务、知识库服务和任务进程的输出
+docker compose logs -f auth kb worker portal   # 查看各服务的输出
 docker compose up -d --build         # 更新代码后重新构建并启动
 docker compose down                  # 停止，数据保留
 curl http://127.0.0.1:8200/api/v1/health        # 知识库服务的健康检查（含认证服务是否可用）
 curl http://127.0.0.1:8200/api/v1/auth/health   # 认证服务的健康检查
+curl http://127.0.0.1:8200/api/v1/portal/health # 门户服务的健康检查
 ```
 
-运行日志在 `deploy/volumes/logs/auth/app.log`（认证服务）、`deploy/volumes/logs/api/app.log`（知识库服务）和 `deploy/volumes/logs/worker/app.log`，每天午夜归档，保留 30 天。容器自身的输出每个容器最多保留 3 个 20MB 的文件。
+运行日志在 `deploy/volumes/logs/auth/app.log`（认证服务）、`deploy/volumes/logs/api/app.log`（知识库服务）、`deploy/volumes/logs/worker/app.log`（任务进程）和 `deploy/volumes/logs/portal/app.log`（门户服务），每天午夜归档，保留 30 天。容器自身的输出每个容器最多保留 3 个 20MB 的文件。
 
 检索记录（每次召回的汇总、检索过程和切片摘要）存在数据库里，按月分区，**默认永久保存**。平台管理员在「系统管理 → 检索记录」查看全平台的检索，可按知识库、调用者筛选；每个人在「我的检索记录」看自己发起的。需要限制时在 `deploy/.env` 里设置 `RETRIEVAL_LOG_KEEP_DAYS`（天数），每日维护会删除整个月份都已过期的分区。删除文档或知识库时可以勾选「同时清除检索记录里的摘要」，清除后检索记录只保留名次和分数。
 
@@ -96,9 +108,18 @@ docker compose up -d
 - 创建知识库时选择向量模型（默认选中管理员设的默认模型），这个库的入库、切片修改和检索都用它。
 - 要换模型，在知识库「设置」里选「更换向量模型并重建」。重建期间这个库不能检索，也不能上传或修改文档；失败可以重试或换回原模型。
 
+### 诊断助手（设计文档第 25 章）
+
+- **对话模型**：`deploy/.env` 里的 `CHAT_*` 只在首次启动时用来生成「默认连接」和模型（默认 `qwen3.8-27b` 本地模型，另有 `deepseek-v4-flash`、`glm-5.3-flash`），`CHAT_API_KEY` 不填时沿用 `EMBEDDING_API_KEY`。之后在「门户管理 → 对话模型」维护：添加模型时会试调一次，检测是否支持工具调用；可设默认模型、每个模型同时调用的上限。用户聊天时自己选模型，新对话总用默认模型，系统不会自动切换。
+- **助手**：平台管理员在「门户管理 → 助手」新建，绑定若干知识库，写清「擅长什么」（自动模式下靠它分派问题）。用户要同时有助手的授权和助手所绑知识库的只读权限才能使用，只查有权限的那部分；授权列表会标出每个授权对象缺哪些知识库的只读权限，可一键补授。
+- **提问**：默认「自动」，由主智能体判断直接回答、追问，或交给一个或多个助手；也可以指定一个助手。回答里的 `[n]` 是引用编号，悬停可看原文；过程摘要默认折叠。
+- **记录**：会话和消息都存在门户自己的表里；用户删除只是标记删除。平台管理员在「门户管理 → 对话记录」能看全部对话（含已删除的）和完整过程，每次查看记入操作日志；助手每次检索在知识库的检索记录里也有一条，可按会话追查召回明细。
+
 ### 模块
 
-认证服务总是启用；业务模块在 `deploy/.env` 的 `MODULES` 里启用（默认 `MODULES=kb`）。业务服务启动时向认证服务登记自己的能力（如「创建知识库」）、资源类型和资源，界面的菜单、账号能力和密钥可限定的范围都按已启用的模块生成。以后的聊天服务同样通过认证服务登录、鉴权。模块的划分见设计文档第 15、20 章。
+认证服务总是启用；业务模块在 `deploy/.env` 的 `MODULES` 里启用（默认 `MODULES=kb,portal`）。业务服务启动时向认证服务登记自己的能力（如「创建知识库」）、资源类型（知识库、助手）和资源，界面的菜单、账号能力和密钥可限定的范围都按已启用的模块生成。模块的划分见设计文档第 15、20、24 章。
+
+**所有删除都是逻辑删除**（设计文档 24.3 节）：记录只标记删除时间，界面和接口里不再出现，数据库里保留。
 
 ## 本机开发
 
@@ -123,25 +144,32 @@ cd ../../kb/backend && cp .env.example .env # 密码与 deploy/.env 保持一致
 ./manage.sh migrate
 ./manage.sh start
 
-# 5. 界面：认证管理（含统一登录页）和知识库管理，两个都要启动
-cd ../../auth/frontend && npm install && npm run dev   # http://127.0.0.1:8221/auth/
-cd ../../kb/frontend && npm install && npm run dev     # http://127.0.0.1:8220/kb/
+# 5. 门户服务
+cd ../../portal/backend && cp .env.example .env # 密码与 deploy/.env 保持一致，填写对话模型的密钥
+./manage.sh migrate
+./manage.sh start
+
+# 6. 界面：认证管理（含统一登录页）必须启动，其余按需
+cd ../../auth/frontend && npm install && npm run dev     # http://127.0.0.1:8221/auth/
+cd ../../kb/frontend && npm install && npm run dev       # http://127.0.0.1:8220/kb/
+cd ../../portal/frontend && npm install && npm run dev   # http://127.0.0.1:8222/ 与 /manage/
 ```
 
 | 命令 | 作用 |
 |---|---|
 | `auth/backend/manage.sh start\|stop\|restart\|status` | 启停认证服务（8211） |
 | `kb/backend/manage.sh start\|stop\|restart\|status [api\|worker]` | 启停知识库服务（8210）和任务进程，不写进程名表示两个都操作 |
+| `portal/backend/manage.sh start\|stop\|restart\|status` | 启停门户服务（8212） |
 | `./manage.sh migrate` | 执行本服务的数据库迁移（每个服务一套迁移、各自的版本表） |
-| `KB_WEB_HOST=0.0.0.0 npm run dev`、`AUTH_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
+| `KB_WEB_HOST=0.0.0.0 npm run dev`、`AUTH_WEB_HOST=0.0.0.0 npm run dev`、`PORTAL_WEB_HOST=0.0.0.0 npm run dev` | 让局域网内其他电脑也能访问开发中的界面 |
 
 - 每个服务的 `backend/main.py` 是启动入口：`python main.py` 或 `uvicorn main:app`。
 - 各服务读同一个签名密钥文件，默认是仓库根目录的 `run/secret_key`，由认证服务首次启动时生成。
 - 首次启动认证服务时创建 `admin`，初始密码在仓库根目录的 `run/initial_admin_password`。
-- 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，其余 `/api`、`/open` 请求转给 8210；知识库管理界面的开发服务器还把 `/auth/` 转给认证管理界面（8221），所以从 8220 打开即可登录。
+- 界面的开发服务器按与 nginx 相同的规则，把认证相关的请求转给 8211，`/api/v1/portal/` 转给 8212，其余 `/api`、`/open` 请求转给 8210；知识库管理和门户的开发服务器还把 `/auth/` 转给认证管理界面（8221），所以从 8220 或 8222 打开即可登录。
 - 登录会话存在 Redis 里（设计文档 24.5 节），Redis 不可用时不能登录。
-- 接口文档：知识库服务 `http://127.0.0.1:8210/api/v1/docs`，认证服务 `http://127.0.0.1:8211/api/v1/auth/docs`
-- 日志在 `auth/backend/logs/auth/app.log`、`kb/backend/logs/api/app.log` 和 `kb/backend/logs/worker/app.log`。
+- 接口文档：知识库服务 `http://127.0.0.1:8210/api/v1/docs`，认证服务 `http://127.0.0.1:8211/api/v1/auth/docs`，门户服务 `http://127.0.0.1:8212/api/v1/portal/docs`
+- 日志在 `auth/backend/logs/auth/app.log`、`kb/backend/logs/api/app.log`、`kb/backend/logs/worker/app.log` 和 `portal/backend/logs/portal/app.log`。
 - 修改数据表后生成迁移：在对应服务的 `backend` 目录执行 `PYTHONPATH=. ../../.venv/bin/alembic revision --autogenerate -m "说明"`。表和字段都必须写注释。
 - 从拆分服务之前的版本升级：先用旧版本把数据库升到最后一版，再启动新版本；新版本的基线迁移发现表已存在时只登记版本，不改数据。
 
@@ -156,6 +184,9 @@ auth/        认证服务：登录、账号、分组、密钥、授权、权限�
 kb/          知识库服务
   backend/   main.py 入口，worker.py 任务进程，kb_app/ 代码（kb/ 知识库模块，modelhub、ops、audit、common、authclient）
   frontend/  知识库管理界面 /kb/：知识库、文档、召回测试、检索记录、模型连接、系统状态
+portal/      门户服务（诊断助手）
+  backend/   main.py 入口，portal_app/ 代码（agent/ 智能体，chat/ 会话，admin/ 门户管理），migrations/，manage.sh，Dockerfile
+  frontend/  诊断助手界面 / 与门户管理 /manage/
 deploy/      一键部署：docker-compose.yaml、.env.example、nginx 配置与镜像
 docs/        设计文档、召回接口使用说明
 requirements.txt  三个服务共用的依赖（根目录一个 .venv）

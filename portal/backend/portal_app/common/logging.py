@@ -19,7 +19,7 @@ def _archive_name(default_name: str) -> str:
 
 
 def setup_logging(process_name: str) -> None:
-    """process_name 为进程名（门户服务只有 api），日志写在 LOG_DIR/<进程名>/app.log。"""
+    """process_name 为进程名（门户服务只有一个进程，名为 portal），日志写在 LOG_DIR/<进程名>/app.log。"""
     settings = get_settings()
     log_dir = Path(settings.LOG_DIR) / process_name
     log_dir.mkdir(parents=True, exist_ok=True)
